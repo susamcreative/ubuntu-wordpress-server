@@ -17,30 +17,36 @@
 
 ## Create a Server
 
-### Create Instance [#](https://console.aws.amazon.com/ec2)
+Create an Ubuntu 24.04 LTS server with your preferred VPS provider (Hetzner, DigitalOcean, Vultr, AWS, etc.).
 
-Select `Ubuntu Server`
+### Server Requirements
 
-1. Choose AMI: Ubuntu Server
-2. Choose Instance Type
-3. Configure Instance
-4. Add Storage: 20GB or more for keeping the backups
-5. Add Tags
-6. Configure Security Group
-  - Add rule for HTTP: Source `Anywhere`
-  - Add rule for HTTPS: Source `Anywhere`
-  - Add rule for SSH: Source `Static IP` or `Anywhere`
-  - Add custom rule for SSH: Create a custom TCP rule to configure the port, Source `Static IP` or `Anywhere`
-7. Review
+- **OS**: Ubuntu 24.04 LTS (64-bit)
+- **RAM**: Minimum 1GB (2GB+ recommended for multiple sites)
+- **Storage**: 20GB+ (to accommodate backups)
+- **SSH Access**: Required
 
-Choose an existing key pair or Create a new key pair
-Move the key pair under .ssh folder and change permissions
-```
-chmod 400 ~/.ssh/key_pair.pem
-```
+### Server Creation Steps
 
-8. Create an [Elastic IP](https://console.aws.amazon.com/ec2/v2/home?#Addresses:sort=PublicIp)
-9. Open these documents on a file editor and change every instance of `_ip_of_the_server_` to the ip of your server.
+The exact steps vary by provider, but generally:
+
+1. **Choose OS**: Select **Ubuntu 24.04 LTS** (not Ubuntu 22.04 or 20.04)
+2. **Select Size**: Choose appropriate CPU/RAM for your needs
+3. **SSH Key**: Upload or paste your SSH public key during creation
+   - Most providers handle this automatically
+   - No need to manually configure `.pem` files or move keys
+4. **Firewall/Security**: Configure to allow:
+   - **SSH** (port 22, or your custom port)
+   - **HTTP** (port 80)
+   - **HTTPS** (port 443)
+5. **Create Server**: Complete creation and note your **server IP address**
+
+### Update Placeholders
+
+Open these documentation files in a text editor and replace all instances:
+- `_ip_of_the_server_` → Your actual server IP address
+- `_user_` → Your chosen username (e.g., `deploy`, `admin`, etc.)
+- `_server_alias_` → A short name for SSH config (e.g., `prod-server`)
 
 ### SSH Login
 
@@ -336,5 +342,12 @@ mkdir /home/_user_/logs
 mkdir /home/_user_/www
 mkdir /home/_user_/www/html
 ```
+
+Set correct permissions for Ubuntu 24.04
+```
+chmod 775 /home/_user_/www
+```
+
+**Note**: Ubuntu 24.04 changed default home directory permissions to 750. The `chmod 775` on the www folder is required for nginx (www-data) to access your sites. Combined with the `gpasswd -a www-data _user_` command during LEMP installation, this ensures proper permissions.
 
 **NEXT STEP** -> [Install LEMP Stack](Install%20LEMP.md)
