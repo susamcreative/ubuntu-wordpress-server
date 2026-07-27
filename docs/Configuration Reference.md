@@ -30,6 +30,12 @@ nano ~/apps/server.conf
 | `BACKUP_RETENTION_WEEKLY` | `91` | days to keep weekly backup archives |
 | `BACKUP_RETENTION_MONTHLY` | `366` | days to keep monthly backup archives |
 | `REGISTRY_SNAPSHOT_KEEP` | `30` | how many registry snapshots `backup.sh` retains |
+| `WORDFENCE_API_TOKEN` | *(empty)* | free Wordfence Intelligence v3 Bearer token; generated under Wordfence Account → Integrations; not a plugin license key |
+| `SECURITY_WEBHOOK_URL` | *(empty)* | security alerts endpoint; empty reuses `WEBHOOK_URL` |
+| `SECURITY_FETCH_INTERVAL_HOURS` | `24` | minimum age before downloading the large vulnerability feed again |
+| `SECURITY_FEED_MAX_AGE_HOURS` | `48` | older cached intelligence makes the scan incomplete |
+| `SECURITY_CHECKSUM_MAX_AGE_HOURS` | `168` | cache lifetime for official core/plugin checksums |
+| `SECURITY_WEBHOOK_THROTTLE_HOURS` | `24` | resend interval for an unchanged security result |
 
 ---
 

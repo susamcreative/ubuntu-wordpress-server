@@ -1,0 +1,48 @@
+{
+  "55555555-5555-4555-8555-555555555555": {
+    "id": "55555555-5555-4555-8555-555555555555",
+    "title": "Fixture Vulnerable Plugin <= 3.1.8.4 - First issue",
+    "software": [
+      {
+        "type": "plugin",
+        "name": "Fixture Vulnerable Plugin",
+        "slug": "fixture-vulnerable",
+        "affected_versions": {
+          "*-3.1.8.4": {
+            "from_version": "*",
+            "from_inclusive": true,
+            "to_version": "3.1.8.4",
+            "to_inclusive": true
+          }
+        },
+        "patched": true,
+        "patched_versions": ["3.1.8.5"]
+      }
+    ],
+    "cvss": {"score": 7.5},
+    "cve": "CVE-2099-0005"
+  },
+  "66666666-6666-4666-8666-666666666666": {
+    "id": "66666666-6666-4666-8666-666666666666",
+    "title": "Fixture Vulnerable Plugin <= 3.1.8.6 - Unauthenticated privilege escalation",
+    "software": [
+      {
+        "type": "plugin",
+        "name": "Fixture Vulnerable Plugin",
+        "slug": "fixture-vulnerable",
+        "affected_versions": {
+          "*-3.1.8.6": {
+            "from_version": "*",
+            "from_inclusive": true,
+            "to_version": "3.1.8.6",
+            "to_inclusive": true
+          }
+        },
+        "patched": true,
+        "patched_versions": ["3.1.8.7"]
+      }
+    ],
+    "cvss": {"score": 9.8},
+    "cve": "CVE-2099-0006"
+  }
+}
