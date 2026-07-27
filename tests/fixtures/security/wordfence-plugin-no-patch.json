@@ -1,0 +1,27 @@
+{
+  "44444444-4444-4444-8444-444444444444": {
+    "id": "44444444-4444-4444-8444-444444444444",
+    "title": "Fixture Vulnerable Plugin <= 4.0.0 - Authenticated authorization issue",
+    "software": [
+      {
+        "type": "plugin",
+        "name": "Fixture Vulnerable Plugin",
+        "slug": "fixture-vulnerable",
+        "affected_versions": {
+          "*-4.0.0": {
+            "from_version": "*",
+            "from_inclusive": true,
+            "to_version": "4.0.0",
+            "to_inclusive": true
+          }
+        },
+        "patched": false,
+        "patched_versions": []
+      }
+    ],
+    "cvss": {
+      "score": 5.4
+    },
+    "cve": "CVE-2099-0004"
+  }
+}

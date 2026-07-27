@@ -23,3 +23,13 @@ BACKUP_RETENTION_DAILY=31
 BACKUP_RETENTION_WEEKLY=91
 BACKUP_RETENTION_MONTHLY=366
 REGISTRY_SNAPSHOT_KEEP=30
+
+# WordPress security scanner (security-check.sh)
+# Generate the separate free API token under Wordfence Account → Integrations.
+# This is NOT a Wordfence plugin license key. Keep server.conf chmod 600.
+WORDFENCE_API_TOKEN=""
+SECURITY_WEBHOOK_URL=""           # empty = reuse WEBHOOK_URL
+SECURITY_FETCH_INTERVAL_HOURS=24  # Wordfence feed is large; scans reuse cache
+SECURITY_FEED_MAX_AGE_HOURS=48
+SECURITY_CHECKSUM_MAX_AGE_HOURS=168
+SECURITY_WEBHOOK_THROTTLE_HOURS=24

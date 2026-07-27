@@ -1,0 +1,27 @@
+{
+  "33333333-3333-4333-8333-333333333333": {
+    "id": "33333333-3333-4333-8333-333333333333",
+    "title": "WordPress Core - All known versions - Unpatched fixture advisory",
+    "software": [
+      {
+        "type": "core",
+        "name": "WordPress",
+        "slug": "wordpress",
+        "affected_versions": {
+          "*": {
+            "from_version": "*",
+            "from_inclusive": true,
+            "to_version": "*",
+            "to_inclusive": true
+          }
+        },
+        "patched": false,
+        "patched_versions": []
+      }
+    ],
+    "cvss": {
+      "score": 5.3
+    },
+    "cve": "CVE-2099-0003"
+  }
+}

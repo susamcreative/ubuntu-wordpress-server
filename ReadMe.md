@@ -15,6 +15,7 @@ The documentation has two layers: a **setup tutorial** that builds the server (f
 3. [WordPress](docs/Wordpress.md) - First WordPress site setup
 4. [SSL Let's Encrypt](docs/SSL%20Let's%20Encrypt.md) - Free SSL certificates
 5. [Automation](docs/Automation.md) - Automated backups and maintenance
+6. [Security Monitoring](docs/Security%20Monitoring.md) - Vulnerability and compromise scanning
 
 ### Operate the system (reference)
 
@@ -67,6 +68,14 @@ The scripts are driven by a **site registry** (`apps/sites.d/*.conf`, one hand-e
   - Tests site availability and database connectivity
   - Webhook notifications for critical issues (Make.com, Zapier, etc.)
   - Alert throttling to prevent notification spam
+
+- **`apps/security-check.sh`** - Read-only WordPress security scanner
+  - Fetches and caches the free Wordfence Intelligence vulnerability feed
+  - Matches WordPress core, plugin, and theme versions without loading WordPress
+  - Detects PHP in uploads and high-risk PHP execution patterns
+  - Full mode verifies official WordPress core and WordPress.org plugin checksums
+  - Writes JSON reports and sends throttled webhooks
+  - Requires PHP CLI and curl; does **not** require WP-CLI
 
 - **`apps/setup-staging-nginx.sh`** - Configure nginx/SSL for staging sites
   - Auto-discovers staging WordPress installations
