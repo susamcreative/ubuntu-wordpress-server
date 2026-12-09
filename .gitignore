@@ -2,6 +2,8 @@
 apps/server.conf
 apps/sites.d/*.conf
 apps/sites.d/.*.state
+# Per-server operational notes name domains and open weaknesses; this repository is public (see docs/Roadmap.md)
+ops/
 
 # Mac Shortcut Folders
 _backup

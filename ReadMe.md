@@ -22,6 +22,7 @@ The documentation has two layers: a **setup tutorial** that builds the server (f
 - [Managing Sites](docs/Managing%20Sites.md) - Create, list, remove, promote; blueprint, staging, restore
 - [Configuration Reference](docs/Configuration%20Reference.md) - Every `server.conf` and registry field
 - Every script in `apps/` supports `--help`
+- [Roadmap](docs/Roadmap.md) - Planned security, performance and clarity work, with the findings and reasoning behind it
 
 ### Additional Workflows
 
