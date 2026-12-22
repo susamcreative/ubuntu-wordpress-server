@@ -1368,7 +1368,12 @@ function checksumCacheName(string $type, string $slug, string $version): string
 }
 
 /**
- * @return array<string, string>
+ * WordPress.org records every accepted hash for a file, not one. A release that
+ * is amended after publication keeps the original hash and adds the amended one,
+ * so comparing against a single value reports the amended build as tampered.
+ * Each entry is [algorithm, accepted hashes].
+ *
+ * @return array<string, array{0:string,1:array<int,string>}>
  */
 function expectedChecksums(array $json): array
 {
@@ -1380,21 +1385,37 @@ function expectedChecksums(array $json): array
     $expected = [];
     foreach ($files as $path => $hashData) {
         if (is_string($hashData)) {
-            $expected[(string) $path] = strtolower($hashData);
+            $expected[(string) $path] = ['md5', acceptedHashes($hashData)];
             continue;
         }
         if (!is_array($hashData)) {
             continue;
         }
-        $md5 = $hashData['md5'] ?? null;
-        if (is_array($md5)) {
-            $md5 = reset($md5);
-        }
-        if (is_string($md5)) {
-            $expected[(string) $path] = strtolower($md5);
+        foreach (['sha256', 'md5'] as $algorithm) {
+            $hashes = acceptedHashes($hashData[$algorithm] ?? null);
+            if ($hashes !== []) {
+                $expected[(string) $path] = [$algorithm, $hashes];
+                break;
+            }
         }
     }
     return $expected;
+}
+
+/**
+ * A manifest value is a single hash or a list of accepted hashes.
+ *
+ * @return array<int, string>
+ */
+function acceptedHashes(mixed $value): array
+{
+    $hashes = [];
+    foreach ((array) $value as $hash) {
+        if (is_string($hash) && $hash !== '') {
+            $hashes[] = strtolower($hash);
+        }
+    }
+    return $hashes;
 }
 
 /**
@@ -1409,7 +1430,8 @@ function verifyChecksums(
 ): array
 {
     $findings = [];
-    foreach ($expected as $relative => $hash) {
+    foreach ($expected as $relative => $entry) {
+        [$algorithm, $hashes] = $entry;
         $basename = strtolower(basename((string) $relative));
         if (
             preg_match(
@@ -1434,7 +1456,7 @@ function verifyChecksums(
             ];
             continue;
         }
-        if (!hash_equals($hash, strtolower((string) md5_file($path)))) {
+        if (!in_array(strtolower((string) hash_file($algorithm, $path)), $hashes, true)) {
             $findings[] = [
                 'id' => 'checksum-mismatch:' . sha1($label . '|' . $relative),
                 'category' => 'integrity',
@@ -1511,7 +1533,7 @@ function scanChecksums(string $root, array $components, string $cacheDir): array
         } else {
             $expected = array_filter(
                 $expected,
-                static fn (string $hash, string $path): bool => !str_starts_with($path, 'wp-content/'),
+                static fn (array $entry, string $path): bool => !str_starts_with($path, 'wp-content/'),
                 ARRAY_FILTER_USE_BOTH
             );
             $findings = array_merge(

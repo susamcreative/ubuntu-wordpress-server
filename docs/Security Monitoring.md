@@ -91,6 +91,12 @@ verifies WordPress core and repository-hosted plugins. Premium and custom
 plugins generally have no public checksums; their absence is recorded without
 pretending they were verified.
 
+WordPress.org may record more than one accepted hash for a file. When an author
+amends a release after publication without changing the version, the original
+hash stays and the amended one is added. Every recorded hash is accepted, and
+`sha256` is preferred over `md5` when both are present, so an amended release is
+not reported as tampered with.
+
 ### Vulnerability source and version matching
 
 This implementation uses **Wordfence Intelligence as its only vulnerability

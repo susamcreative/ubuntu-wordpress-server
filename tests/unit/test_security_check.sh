@@ -137,6 +137,19 @@ printf '{"files":{"fixture-vulnerable.php":{"md5":["%s"]},"legitimate-transfer.p
 full_safe="$(php "$HELPER" scan-site example.test "$SITE" "$FEED" full "$TMP/cache/security/checksums")"
 assert_contains "$full_safe" '"verdict": "NO_INDICATORS"' "matching official checksums pass"
 
+# An amended release keeps the original hash and adds the amended one. Either
+# accepted hash must pass, and sha256 must win over a stale md5 entry.
+plugin_sha="$(php -r 'echo hash_file("sha256", $argv[1]);' "$PLUGIN")"
+decoy_sha="$(php -r 'echo hash("sha256", "decoy");')"
+saved_plugin_cache="$(cat "$TMP/cache/security/checksums/$plugin_cache")"
+printf '{"files":{"fixture-vulnerable.php":{"sha256":["%s","%s"],"md5":["decoy"]},"legitimate-transfer.php":{"md5":["%s"]},"readme.txt":{"md5":["missing"]}}}\n' \
+    "$decoy_sha" "$plugin_sha" "$transfer_md5" \
+    > "$TMP/cache/security/checksums/$plugin_cache"
+amended="$(php "$HELPER" scan-site example.test "$SITE" "$FEED" full "$TMP/cache/security/checksums")"
+assert_contains "$amended" '"verdict": "NO_INDICATORS"' "amended release matches a later accepted hash"
+assert_not_contains "$amended" 'checksum-mismatch' "amended release is not reported as modified"
+printf '%s\n' "$saved_plugin_cache" > "$TMP/cache/security/checksums/$plugin_cache"
+
 printf '%s\n' '// unexpected modification' >> "$PLUGIN"
 full_changed="$(php "$HELPER" scan-site example.test "$SITE" "$FEED" full "$TMP/cache/security/checksums")"
 assert_contains "$full_changed" '"verdict": "SUSPICIOUS"' "plugin checksum drift is suspicious"
