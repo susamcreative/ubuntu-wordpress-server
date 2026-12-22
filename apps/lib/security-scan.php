@@ -1482,7 +1482,9 @@ function unexpectedChecksummedFiles(
     }
     $expectedPaths = [];
     foreach (array_keys($expected) as $path) {
-        $expectedPaths[ltrim(str_replace('\\', '/', (string) $path), './')] = true;
+        // ltrim() takes a character mask, which strips the dot from a dotfile.
+        $normalised = preg_replace('#^(?:\./)+#', '', str_replace('\\', '/', (string) $path));
+        $expectedPaths[(string) $normalised] = true;
     }
     $findings = [];
     $securityExtensions = ['php', 'phtml', 'phar', 'php5', 'php7', 'php8', 'js', 'mjs'];

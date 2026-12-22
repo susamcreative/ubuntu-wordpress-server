@@ -150,6 +150,21 @@ assert_contains "$amended" '"verdict": "NO_INDICATORS"' "amended release matches
 assert_not_contains "$amended" 'checksum-mismatch' "amended release is not reported as modified"
 printf '%s\n' "$saved_plugin_cache" > "$TMP/cache/security/checksums/$plugin_cache"
 
+# A manifest dotfile must match the dotfile on disk. ltrim()'s character mask
+# strips the leading dot, which would report the dotfile as unexpected code.
+printf '%s\n' 'module.exports = {};' \
+    > "$SITE/wp-content/plugins/fixture-vulnerable/.prettierrc.js"
+dotfile_md5="$(php -r 'echo md5_file($argv[1]);' \
+    "$SITE/wp-content/plugins/fixture-vulnerable/.prettierrc.js")"
+printf '{"files":{"fixture-vulnerable.php":{"md5":["%s"]},"legitimate-transfer.php":{"md5":["%s"]},".prettierrc.js":{"md5":["%s"]},"readme.txt":{"md5":["missing"]}}}\n' \
+    "$plugin_md5" "$transfer_md5" "$dotfile_md5" \
+    > "$TMP/cache/security/checksums/$plugin_cache"
+dotfile_safe="$(php "$HELPER" scan-site example.test "$SITE" "$FEED" full "$TMP/cache/security/checksums")"
+assert_contains "$dotfile_safe" '"verdict": "NO_INDICATORS"' "manifest dotfile matches dotfile on disk"
+assert_not_contains "$dotfile_safe" 'checksum-unexpected' "manifest dotfile is not reported as unexpected"
+printf '%s\n' "$saved_plugin_cache" > "$TMP/cache/security/checksums/$plugin_cache"
+rm -f "$SITE/wp-content/plugins/fixture-vulnerable/.prettierrc.js"
+
 printf '%s\n' '// unexpected modification' >> "$PLUGIN"
 full_changed="$(php "$HELPER" scan-site example.test "$SITE" "$FEED" full "$TMP/cache/security/checksums")"
 assert_contains "$full_changed" '"verdict": "SUSPICIOUS"' "plugin checksum drift is suspicious"
