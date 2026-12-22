@@ -304,14 +304,14 @@ prepare_checksums() {
 }
 
 scan_one_site() {
-    local domain=$1 root=$2 feed_path result_path
+    local domain=$1 root=$2 site_type=${3:-production} feed_path result_path
     result_path="${WORK_DIR}/sites/${domain}.json"
     if [ "$MODE" = "full" ] && [ "$OFFLINE" = false ] && [ -d "$root" ]; then
         prepare_checksums "$root"
     fi
     feed_path="$ACTIVE_FEED"
     if ! php_security scan-site \
-        "$domain" "$root" "$feed_path" "$MODE" "$SECURITY_CHECKSUM_CACHE" > "$result_path"; then
+        "$domain" "$root" "$feed_path" "$MODE" "$SECURITY_CHECKSUM_CACHE" "$site_type" > "$result_path"; then
         log_line "Site scan helper failed: ${domain}"
         rm -f "$result_path"
         return 1
@@ -327,7 +327,7 @@ if [ -n "$SELECTED_SITE" ]; then
         usage_error "Site is not registered: $SELECTED_SITE"
     fi
     site_count=1
-    printf '%s\t%s\n' "$SELECTED_SITE" "${REG_DOC_ROOT:-}" >> "$SITE_MANIFEST"
+    printf '%s\t%s\t%s\n' "$SELECTED_SITE" "${REG_DOC_ROOT:-}" "${REG_TYPE:-production}" >> "$SITE_MANIFEST"
 else
     while IFS= read -r domain; do
         [ -n "$domain" ] || continue
@@ -337,7 +337,7 @@ else
             continue
         fi
         site_count=$((site_count + 1))
-        printf '%s\t%s\n' "$domain" "${REG_DOC_ROOT:-}" >> "$SITE_MANIFEST"
+        printf '%s\t%s\t%s\n' "$domain" "${REG_DOC_ROOT:-}" "${REG_TYPE:-production}" >> "$SITE_MANIFEST"
     done < <(registry_list)
 fi
 
@@ -355,9 +355,9 @@ if [ "$FEED_CACHE_VALID" = true ]; then
     fi
 fi
 
-while IFS=$'\t' read -r domain root; do
+while IFS=$'\t' read -r domain root site_type; do
     [ -n "$domain" ] || continue
-    scan_one_site "$domain" "$root" || scan_failures=$((scan_failures + 1))
+    scan_one_site "$domain" "$root" "$site_type" || scan_failures=$((scan_failures + 1))
 done < "$SITE_MANIFEST"
 
 if [ "$scan_failures" -gt 0 ]; then

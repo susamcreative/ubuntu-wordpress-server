@@ -186,6 +186,24 @@ assert_contains "$exposed" '"patched_versions": [' "patched versions retained"
 assert_contains "$exposed" '"affected_components": 1' "advisories grouped by affected component"
 assert_contains "$exposed" '"lowest_feed_reported_clear_version": "1.2.1"' "lowest clearing version derived from feed"
 
+# Dev, staging and blueprint sites are not live: their vulnerability findings
+# are recorded but only compromise evidence (indicator or integrity) acts.
+dev_exposed="$(php "$HELPER" scan-site example.test "$SITE" "$FEED" quick "$TMP/cache/security/checksums" dev)"
+assert_contains "$dev_exposed" '"live": false' "non-live site is marked not live"
+assert_contains "$dev_exposed" '"verdict": "NO_INDICATORS"' "non-live vulnerability alone does not change verdict"
+mkdir "$TMP/nonlive-sites"
+printf '%s\n' "$dev_exposed" > "$TMP/nonlive-sites/example.test.json"
+nonlive_report="$(php "$HELPER" report quick cached "$TMP/nonlive-sites")"
+assert_contains "$nonlive_report" '"verdict": "NO_INDICATORS"' "non-live vulnerability does not affect overall verdict"
+assert_contains "$nonlive_report" '"immediate_actions": []' "non-live vulnerability creates no immediate action"
+assert_contains "$nonlive_report" '"prompt_actions": []' "non-live vulnerability creates no prompt action"
+rm -r "$TMP/nonlive-sites"
+printf '%s\n' "<?php eval(base64_decode('ZWNobyAxOw=='));" \
+    > "$SITE/wp-content/plugins/fixture-vulnerable/backdoor.php"
+dev_compromised="$(php "$HELPER" scan-site example.test "$SITE" "$FEED" quick "$TMP/cache/security/checksums" dev)"
+assert_contains "$dev_compromised" '"verdict": "LIKELY_COMPROMISED"' "non-live site still reports compromise evidence"
+rm -f "$SITE/wp-content/plugins/fixture-vulnerable/backdoor.php"
+
 printf '%s\n' '<?php echo "custom upload handler";' \
     > "$SITE/wp-content/uploads/custom-handler.php"
 uploads="$(php "$HELPER" scan-site example.test "$SITE" "$FEED" quick "$TMP/cache/security/checksums")"
@@ -327,3 +345,12 @@ scanner_out="$(run_scanner 2>&1)"
 scanner_rc=$?
 assert_eq "0" "$scanner_rc" "scanner exits 0 when complete with no indicators"
 assert_contains "$scanner_out" "NO_INDICATORS" "healthy result uses conservative verdict"
+
+write_plugin "1.2.0"
+perl -pi -e 's/^TYPE="production"/TYPE="dev"/' "$TMP/apps/sites.d/example.test.conf"
+dev_scanner_out="$(run_scanner 2>&1)"
+dev_scanner_rc=$?
+assert_eq "0" "$dev_scanner_rc" "dev registry type ignores vulnerability findings"
+assert_contains "$dev_scanner_out" "NO_INDICATORS" "dev site reports no indicators"
+perl -pi -e 's/^TYPE="dev"/TYPE="production"/' "$TMP/apps/sites.d/example.test.conf"
+write_plugin "1.2.1"

@@ -275,8 +275,8 @@ function installedComponentSet(string $manifestPath): array
 
     $installed = [];
     foreach (file($manifestPath, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [] as $line) {
-        $parts = explode("\t", $line, 2);
-        if (count($parts) !== 2 || !is_dir($parts[1])) {
+        $parts = explode("\t", $line);
+        if (count($parts) < 2 || !is_dir($parts[1])) {
             continue;
         }
         foreach (inventory($parts[1]) as $component) {
@@ -1622,7 +1622,7 @@ function scanChecksums(string $root, array $components, string $cacheDir): array
     return [$findings, $errors];
 }
 
-function siteVerdict(array $findings, array $errors): string
+function siteVerdict(array $findings, array $errors, bool $live = true): string
 {
     $hasLowConfidenceIndicator = false;
     $hasObservation = false;
@@ -1636,6 +1636,24 @@ function siteVerdict(array $findings, array $errors): string
         ) {
             return 'LIKELY_COMPROMISED';
         }
+    }
+    if (!$live) {
+        foreach ($findings as $finding) {
+            if ($finding['category'] === 'integrity') {
+                return 'SUSPICIOUS';
+            }
+            if ($finding['category'] === 'indicator') {
+                if (($finding['confidence'] ?? '') === 'low') {
+                    $hasLowConfidenceIndicator = true;
+                } else {
+                    return 'SUSPICIOUS';
+                }
+            }
+        }
+        if ($errors !== []) {
+            return 'SCAN_INCOMPLETE';
+        }
+        return $hasLowConfidenceIndicator ? 'REVIEW' : 'NO_INDICATORS';
     }
     foreach ($findings as $finding) {
         if ($finding['category'] === 'integrity') {
@@ -1947,6 +1965,7 @@ function reportActions(array $sites): array
         'observations' => [],
     ];
     foreach ($sites as $site) {
+        $live = (bool) ($site['live'] ?? true);
         if (($site['errors'] ?? []) !== []) {
             $result['prompt_actions'][] = [
                 'priority' => 'high',
@@ -1973,6 +1992,10 @@ function reportActions(array $sites): array
         $configurationGroups = ['immediate_actions' => [], 'prompt_actions' => []];
         foreach ($site['findings'] ?? [] as $finding) {
             $category = (string) ($finding['category'] ?? '');
+            // Non-live sites only matter when they show compromise evidence.
+            if (!$live && !in_array($category, ['indicator', 'integrity'], true)) {
+                continue;
+            }
             if ($category === 'vulnerability') {
                 if (($finding['actionability'] ?? '') === 'monitor_unpatched_core') {
                     $result['advisories'][] = [
@@ -2080,13 +2103,17 @@ function scanSite(
     string $root,
     string $feedPath,
     string $mode,
-    string $checksumCache
+    string $checksumCache,
+    string $siteType = 'production'
 ): array {
+    $live = in_array(strtolower(trim($siteType)), ['', 'production'], true);
     $errors = [];
     if (!is_dir($root) || !is_readable($root)) {
         return [
             'site' => $domain,
             'doc_root' => $root,
+            'site_type' => $siteType,
+            'live' => $live,
             'verdict' => 'SCAN_INCOMPLETE',
             'scan_complete' => false,
             'inventory' => [],
@@ -2142,7 +2169,9 @@ function scanSite(
     return [
         'site' => $domain,
         'doc_root' => $root,
-        'verdict' => siteVerdict($findings, $errors),
+        'site_type' => $siteType,
+        'live' => $live,
+        'verdict' => siteVerdict($findings, $errors, $live),
         'scan_complete' => $errors === [],
         'summary' => findingSummary($findings),
         'inventory' => $components,
@@ -2446,7 +2475,14 @@ switch ($command) {
         if (!isset($argv[2], $argv[3], $argv[4], $argv[5], $argv[6])) {
             fail('scan-site requires domain, root, feed, mode, and checksum cache');
         }
-        writeJson(scanSite($argv[2], $argv[3], $argv[4], $argv[5], $argv[6]));
+        writeJson(scanSite(
+            $argv[2],
+            $argv[3],
+            $argv[4],
+            $argv[5],
+            $argv[6],
+            $argv[7] ?? 'production'
+        ));
         break;
 
     case 'report':

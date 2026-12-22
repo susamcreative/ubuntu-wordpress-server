@@ -97,6 +97,16 @@ hash stays and the amended one is added. Every recorded hash is accepted, and
 `sha256` is preferred over `md5` when both are present, so an amended release is
 not reported as tampered with.
 
+### Live and non-live sites
+
+The registry `TYPE` decides whether a site is live: `production` is live, while
+`dev`, `staging` and `blueprint` are non-live. On a non-live site, vulnerability,
+configuration and observation findings remain in the site report for reference
+but create no actions and do not change the site or overall verdict. Compromise
+evidence is still reported and acted on, so a non-live site is ignored until it
+shows integrity or indicator findings. Scan coverage errors still make the scan
+incomplete.
+
 ### Vulnerability source and version matching
 
 This implementation uses **Wordfence Intelligence as its only vulnerability
