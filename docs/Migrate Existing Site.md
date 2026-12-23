@@ -1,398 +1,141 @@
-**Core Setup**: [Initial Setup](Initial%20Setup.md) → [Install LEMP Stack](Install%20LEMP.md) → [Wordpress](Wordpress.md) → [SSL Let's Encrypt](SSL%20Let's%20Encrypt.md) → [Automation](Automation.md)
+**Guides**: [1. Initial Setup](Initial%20Setup.md) → [2. Install LEMP](Install%20LEMP.md) → [3. WordPress](Wordpress.md) → [4. Automation](Automation.md) → [5. Security Monitoring](Security%20Monitoring.md) → [6. Maintenance](Maintenance.md)
 
-**Additional Workflows**: [Add Another Site](Add%20Another%20Site.md) | **Migrate Existing Site**
+# Migrate a Site
 
-# Migrate Existing WordPress Site
+This moves a WordPress site from another server to this one. You prepare and test everything while the old site stays online. Visitors only notice the last step, which takes a few minutes.
 
-This guide covers moving a WordPress site from an old server to your new Ubuntu 24.04 server with minimal downtime.
+`example.com` is the site, `wp-example-com` its user on the new server, and `user@old-server` the login to the old one. Run the commands on the **new server**, unless it says otherwise.
 
-**Prerequisites**: New server configured with LEMP stack and SSH access to both servers.
+## 1. Let the Servers Talk
 
----
-
-## Migration Strategy
-
-1. Prepare both servers for file transfer
-2. Transfer files and database
-3. Test on new server (without affecting live site)
-4. Minimize downtime with final sync
-5. Update DNS
-6. Complete setup with fresh SSL certificates
-
----
-
-## Step 1: Prepare SSH Access Between Servers
-
-On your **new server**, generate an SSH key:
-```bash
-ssh-keygen -t ed25519 -C "server-migration"
+Create a key, and add the line it shows to `~/.ssh/authorized_keys` on the old server
+```
+ssh-keygen -t ed25519 -N "" -f ~/.ssh/migration
+cat ~/.ssh/migration.pub
 ```
 
-Press Enter to accept defaults (no passphrase for automation).
-
-Copy the public key:
-```bash
-cat ~/.ssh/id_ed25519.pub
+Test it
+```
+ssh -i ~/.ssh/migration user@old-server
 ```
 
-On your **old server**, add this key to authorized_keys:
-```bash
-nano ~/.ssh/authorized_keys
+## 2. Create an Empty Site
+
+The domain still points to the old server, so start without HTTPS
+```
+~/apps/create-site.sh example.com --vanilla --no-ssl
+rm ~/new-site-example.com.txt
 ```
 
-Paste the public key, save and exit.
+This creates the user, the database, the configuration and the record. The next steps replace the empty WordPress with your site. The logins of the old site stay valid.
 
-Test connection from **new server**:
-```bash
-ssh user@old-server-ip
+## 3. Copy the Files
+
+The new `wp-config.php` stays, because it has the new database login. Change `www/example.com` if the site is in another folder on the old server
+```
+sudo rsync -a --delete --exclude=/wp-config.php -e "ssh -i $HOME/.ssh/migration" user@old-server:www/example.com/ /home/_user_/www/example.com/
 ```
 
-If successful, you can proceed with automated file transfers.
+If the old server was set up with these guides, only root can read the files there: add `--rsync-path="sudo rsync"` here, and `sudo` before `grep` in step 4.
 
----
+Look at what you copied. Delete plugins and themes that are not used, old backups and `.sql` files, and anything you do not recognize: a hidden break-in would move along.
 
-## Step 2: Create Database on New Server
+## 4. Copy the Database
 
-Log into MariaDB on the **new server**:
-```bash
-mysql -u root -p
+Find the old database's name, user, password and `$table_prefix`
+```
+ssh -i ~/.ssh/migration user@old-server 'grep -E "DB_NAME|DB_USER|DB_PASSWORD|table_prefix" www/example.com/wp-config.php'
 ```
 
-Create database and user:
-```sql
-CREATE DATABASE migrated_site CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_520_ci;
-CREATE USER 'migrated_user'@'localhost' IDENTIFIED BY 'new_secure_password';
-GRANT ALL PRIVILEGES ON migrated_site.* TO 'migrated_user'@'localhost';
-FLUSH PRIVILEGES;
-exit;
+Copy it into the new database. The first command finds the new name; the second asks for the old password
+```
+NEW_DB=$(sed -n 's/^DB_NAME="\(.*\)"/\1/p' ~/apps/sites.d/example.com.conf)
+ssh -t -i ~/.ssh/migration user@old-server 'mysqldump --single-transaction -u OLD_USER -p OLD_NAME > example.sql'
+ssh -i ~/.ssh/migration user@old-server 'cat example.sql; rm example.sql' | sudo mariadb "$NEW_DB"
 ```
 
-**Note**: You can use different database credentials on the new server (more secure).
-
----
-
-## Step 3: Transfer Site Files
-
-From your **new server**, copy files from old server:
-
-```bash
-scp -r user@old-server-ip:~/www/example.com /home/_user_/www/
+Set the old site's table prefix in both places where the new one is: `$table_prefix` in `wp-config.php` and `TABLE_PREFIX` in the record
 ```
-
-This transfers directly between servers without downloading to your local machine.
-
-**Alternative for large sites** (compressed transfer):
-```bash
-# On old server: create compressed archive
-ssh user@old-server-ip
-cd ~/www
-tar -czf example.com.tar.gz example.com/
-exit
-
-# On new server: transfer and extract
-scp user@old-server-ip:~/www/example.com.tar.gz /home/_user_/www/
-cd /home/_user_/www
-tar -xzf example.com.tar.gz
-rm example.com.tar.gz
-```
-
----
-
-## Step 4: Set Permissions on New Server
-
-```bash
-sudo chown -R _user_:www-data /home/_user_/www/example.com
-sudo find /home/_user_/www/example.com -type d -exec chmod g+s {} \;
-sudo chmod g+w /home/_user_/www/example.com/wp-content
-sudo chmod -R g+w /home/_user_/www/example.com/wp-content/themes
-sudo chmod -R g+w /home/_user_/www/example.com/wp-content/plugins
-sudo chmod -R g+w /home/_user_/www/example.com/wp-content/uploads
-```
-
----
-
-## Step 5: Export Database from Old Server
-
-On the **old server**:
-```bash
-mysqldump -u dbuser -p dbname > example_com.sql
-```
-
-Enter the database password when prompted.
-
-Verify the export:
-```bash
-ls -lh example_com.sql
-```
-
-You should see the file size (larger than 0 bytes).
-
----
-
-## Step 6: Transfer and Import Database
-
-Transfer the SQL file from **new server**:
-```bash
-scp user@old-server-ip:~/example_com.sql /home/_user_/
-```
-
-Import to new database:
-```bash
-mysql -u migrated_user -p migrated_site < /home/_user_/example_com.sql
-```
-
-Clean up:
-```bash
-rm /home/_user_/example_com.sql
-```
-
-On **old server**, also clean up:
-```bash
-ssh user@old-server-ip "rm ~/example_com.sql"
-```
-
----
-
-## Step 7: Update wp-config.php
-
-Edit wp-config on the **new server**:
-```bash
 sudo nano /home/_user_/www/example.com/wp-config.php
+nano ~/apps/sites.d/example.com.conf
 ```
 
-Update database credentials:
-```php
-define( 'DB_NAME', 'migrated_site' );
-define( 'DB_USER', 'migrated_user' );
-define( 'DB_PASSWORD', 'new_secure_password' );
-define( 'DB_HOST', 'localhost' );
-```
+If the old `wp-config.php` had other settings that the site needs, such as licence keys, copy them too.
 
-Ensure these lines exist:
-```php
-define( 'WP_CACHE_KEY_SALT', 'example_com' );
-define('FS_METHOD', 'direct');
-```
-
-Save and exit.
-
----
-
-## Step 8: Configure Nginx on New Server
-
-Create nginx configuration:
-```bash
-cp /etc/nginx/sites-available/template.conf /etc/nginx/sites-available/example.com.conf
-sudo nano /etc/nginx/sites-available/example.com.conf
-```
-
-Replace all `_domain_name_` with `example.com`.
-
-Enable the site:
-```bash
-ln -s /etc/nginx/sites-available/example.com.conf /etc/nginx/sites-enabled/example.com
-sudo nginx -t
-sudo service nginx reload
-```
-
----
-
-## Step 9: Obtain Temporary SSL Certificate
-
-Even though DNS still points to old server, you can get a certificate using DNS challenge (if using Cloudflare):
-
-```bash
-sudo certbot certonly --dns-cloudflare \
-  --dns-cloudflare-credentials /etc/letsencrypt/.secrets/cloudflare.ini \
-  -d example.com -d www.example.com
-```
-
-**OR** wait until after DNS update to get certificates via HTTP challenge.
-
----
-
-## Step 10: Test Without DNS Change
-
-Test the new server before updating DNS by editing `/etc/hosts` on your **local computer**:
-
-**On macOS/Linux**:
-```bash
-sudo nano /etc/hosts
-```
-
-**On Windows**:
-```
-C:\Windows\System32\drivers\etc\hosts
-```
-
-Add this line (replace with your new server IP):
-```
-new_server_ip  example.com www.example.com
-```
-
-Save and visit `https://example.com` in your browser. You should see your site running on the new server.
-
-**Verify**:
-- Homepage loads correctly
-- Admin panel accessible (`/wp-admin`)
-- Images display properly
-- Plugins working
-- Forms submitting
-
-**Important**: Remove this `/etc/hosts` entry when testing is complete.
-
----
-
-## Step 11: Minimize Downtime (Final Sync)
-
-To minimize downtime during final cutover:
-
-### On Old Server: Enable Maintenance Mode
-Create `.maintenance` file:
-```bash
-ssh user@old-server-ip
-cd ~/www/example.com
-echo '<?php $upgrading = time(); ?>' | sudo tee .maintenance
-```
-
-Visitors will see "Briefly unavailable for scheduled maintenance."
-
-### Perform Final Sync
-
-Export latest database from **old server**:
-```bash
-ssh user@old-server-ip
-mysqldump -u dbuser -p dbname > example_com_final.sql
-exit
-```
-
-Transfer and import to **new server**:
-```bash
-scp user@old-server-ip:~/example_com_final.sql /home/_user_/
-mysql -u migrated_user -p migrated_site < /home/_user_/example_com_final.sql
-rm /home/_user_/example_com_final.sql
-```
-
-Sync any new uploads:
-```bash
-rsync -avz user@old-server-ip:~/www/example.com/wp-content/uploads/ \
-  /home/_user_/www/example.com/wp-content/uploads/
-```
-
-**Downtime**: Only 5-15 minutes during this final sync.
-
----
-
-## Step 12: Update DNS
-
-Change DNS records to point to your new server's IP:
+## 5. Set the Permissions
 
 ```
-A     example.com           new_server_ip
-CNAME www.example.com       example.com
+sudo chown -R wp-example-com:wp-example-com ~/www/example.com
+sudo find ~/www/example.com -type d -exec chmod 750 {} +
+sudo find ~/www/example.com -type f -exec chmod 640 {} +
+sudo chmod 600 ~/www/example.com/wp-config.php
 ```
 
-DNS propagation typically takes 5 minutes to 48 hours (usually under 1 hour).
+## 6. Bring the Certificate
 
-Check propagation:
-```bash
-dig example.com
+The old one stays valid on the new server until you have a new one. On the **old server**
+```
+sudo cp /etc/letsencrypt/live/example.com/fullchain.pem /etc/letsencrypt/live/example.com/privkey.pem ~/
+sudo chown $(whoami) ~/fullchain.pem ~/privkey.pem
 ```
 
-The A record should show your new server IP.
-
----
-
-## Step 13: Generate Fresh SSL Certificates
-
-If you didn't use DNS challenge earlier, now generate certificates via HTTP challenge:
-
-```bash
-sudo certbot --nginx certonly -d example.com -d www.example.com
+On the new server
+```
+mkdir -p /etc/nginx/ssl/example.com
+scp -i ~/.ssh/migration user@old-server:fullchain.pem user@old-server:privkey.pem /etc/nginx/ssl/example.com/
+chmod 600 /etc/nginx/ssl/example.com/privkey.pem
+ssh -i ~/.ssh/migration user@old-server 'rm fullchain.pem privkey.pem'
 ```
 
-Update nginx if certificate paths changed:
-```bash
-sudo nano /etc/nginx/sites-available/example.com.conf
+Switch the site to HTTPS with it
+```
+sed 's/_domain_name[_]/example.com/g; s/_siteuser[_]/wp-example-com/g; s#/etc/letsencrypt/live/#/etc/nginx/ssl/#' /etc/nginx/sites-available/template.conf | sudo tee /etc/nginx/sites-available/example.com.conf
+sudo nginx -t && sudo systemctl reload nginx
 ```
 
-Test and reload:
-```bash
-sudo nginx -t
-sudo service nginx reload
+## 7. Test It
+
+Your own computer can visit the new server before everybody else. Add this line to `/etc/hosts` (on Windows `C:\Windows\System32\drivers\etc\hosts`)
+```
+_ip_of_the_server_  example.com www.example.com
 ```
 
----
+Open the site. Look at pages, images and forms, and log in to the dashboard. Set up the [caching plugins](Wordpress.md#set-up-caching) and remove the old site's caching plugin. Then **delete the line again**.
 
-## Step 14: Set Up Caching
+## 8. Move
 
-Create cache directory:
-```bash
-mkdir -p /home/_user_/cache/example.com
-sudo chown -R www-data:www-data /home/_user_/cache/example.com
+Close the old site, so that no order or comment gets lost. On the **old server**
+```
+echo '<?php $upgrading = time();' | sudo tee ~/www/example.com/.maintenance
 ```
 
-In WordPress admin:
-1. **Redis Object Cache**: Enable object caching
-2. **Nginx Cache**: Set cache path to `/home/_user_/cache/example.com`
+Open the old site and its dashboard: both have to say that the site is unavailable for maintenance. Go on only then.
 
-Disable maintenance mode if still active:
-```bash
-sudo rm /home/_user_/www/example.com/.maintenance
+Repeat step 3 with `--exclude=/.maintenance` added, the second half of step 4 and step 5. Only what changed is copied, so this is quick.
+
+Now change the domain's DNS record to the new server's address.
+
+## 9. Finish
+
+Wait until the domain points here (`dig +short example.com`). Then get a certificate of its own and use it
+```
+sudo certbot certonly --nginx -d example.com -d www.example.com
+sudo sed -i 's#/etc/nginx/ssl/#/etc/letsencrypt/live/#' /etc/nginx/sites-available/example.com.conf
+sudo nginx -t && sudo systemctl reload nginx
+rm -r /etc/nginx/ssl/example.com ~/.ssh/migration*
 ```
 
----
+Make a first backup, and check that the site is in the list without a warning
+```
+sudo ~/apps/backup.sh daily
+~/apps/list-sites.sh
+```
 
-## Step 15: Verify and Clean Up
+Set up [email](Wordpress.md#set-up-email): the old server may have sent it in its own way. Keep the old server for one or two weeks before you delete it.
 
-### Verify Everything Works
-- Visit site in incognito/private browser
-- Test all major functionality
-- Check admin panel
-- Monitor error logs: `tail -f /home/_user_/logs/example.com-error.log`
+## When Something Is Wrong
 
-### Clean Up Old Server
-Once confirmed working for 24-48 hours:
-- Remove maintenance mode: `rm .maintenance` (if not already done)
-- Keep old server running for 1-2 weeks as backup
-- Cancel old server when fully confident
-
----
-
-## Troubleshooting
-
-### Site shows old content
-- Check DNS propagation: `dig example.com`
-- Clear browser cache
-- Check your local `/etc/hosts` file
-
-### SSL certificate errors
-- Regenerate certificates after DNS update
-- Verify DNS points to new server: `dig example.com`
-
-### Database connection errors
-- Verify wp-config.php credentials
-- Test database connection: `mysql -u migrated_user -p migrated_site`
-
-### Permission errors
-- Re-run permission commands from Step 4
-
-### Images missing
-- Verify uploads directory transferred: `ls -la /home/_user_/www/example.com/wp-content/uploads`
-- Re-run rsync sync from Step 11
-
----
-
-## Summary
-
-Your WordPress site has been successfully migrated with:
-- ✅ All files transferred
-- ✅ Database migrated
-- ✅ Fresh SSL certificates
-- ✅ Nginx configured
-- ✅ Caching enabled
-- ✅ Minimal downtime (5-15 minutes)
-
-**Total migration time**: 1-2 hours (including testing)
-
-**See Also**: [Add Another Site](Add%20Another%20Site.md) - Add more sites to this server
+- **"Error establishing a database connection"**: compare the database login in `wp-config.php` with the record
+- **WordPress wants to be installed again**: the table prefix in `wp-config.php` is not the one of the old site
+- **Images are missing**: repeat step 3, then step 5
+- **You still see the old site**: remove the line from `/etc/hosts`, and check `dig +short example.com`

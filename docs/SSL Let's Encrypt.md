@@ -1,127 +1,56 @@
-- [Initial Setup](Initial%20Setup.md)
-- [Install LEMP Stack](Install%20LEMP.md)
-- [Wordpress](Wordpress.md)
-- **SSL Let's Encrypt**
-- [Automation](Automation.md)
+**Guides**: [1. Initial Setup](Initial%20Setup.md) → [2. Install LEMP](Install%20LEMP.md) → [3. WordPress](Wordpress.md) → [4. Automation](Automation.md) → [5. Security Monitoring](Security%20Monitoring.md) → [6. Maintenance](Maintenance.md)
 
-# SSL Let's Encrypt
+# Certificates
 
-[source](https://www.digitalocean.com/community/tutorials/how-to-secure-nginx-with-let-s-encrypt-on-ubuntu-16-04)
+A new site gets its certificate while you [create it](Wordpress.md). This page is for everything else: adding HTTPS later, renewal, and one certificate for all subdomains.
 
-## Install Certbot
+## Add HTTPS to a Site
 
+For a site that was created with HTTP only, once its domain points here. For a subdomain, leave out the `www` part
 ```
-sudo apt install software-properties-common
-sudo add-apt-repository universe
-sudo apt update
-sudo apt install certbot python3-certbot-nginx
+sudo certbot certonly --nginx -d _domain_name_ -d www._domain_name_
 ```
 
-Now, get the SSL certificate with following command
+Create its nginx configuration again, from the template with HTTPS (`template_no_caching.conf` for a site without the page cache)
 ```
-sudo certbot --nginx certonly -d _domain_name_ -d www._domain_name_
-```
-
-On first run certbot asks for an account email (used for expiry warnings). Use the same address you set as `CERTBOT_EMAIL` in `~/apps/server.conf`, so certificates that `create-site.sh` and `promote-site.sh` obtain automatically share one account. To set or change it later: `sudo certbot update_account --email you@example.com`.
-
-## Generate Strong Diffie-Hellman Group
-
-This is only needed once per server
-```
-sudo openssl dhparam -out /etc/ssl/certs/dhparam.pem 2048
+sed 's/_domain_name[_]/_domain_name_/g; s/_siteuser[_]/_siteuser_/g' /etc/nginx/sites-available/template.conf | sudo tee /etc/nginx/sites-available/_domain_name_.conf
+sudo nginx -t && sudo systemctl reload nginx
 ```
 
-## Configure TLS/SSL on nginx
+In WordPress, change both addresses in Settings → General to `https://`.
 
-Reconfigure the nginx.conf of the website, according to `template.conf`
+[SSL Labs](https://www.ssllabs.com/ssltest/) tests the result. It should be an A+.
 
-**Note**: `_domain_name_` is the website's domain name without `www` in the beginning.
+## Renewal
+
+Certbot checks twice a day and renews every certificate long before it expires. That also works for the shorter ones to come: Let's Encrypt certificates last 90 days now, 64 days from February 2027 and 45 days from February 2028.
+
+Check that the timer runs, and that a renewal would work
 ```
-cp /etc/nginx/sites-available/template.conf /etc/nginx/sites-available/_domain_name_.conf
-sudo nano /etc/nginx/sites-available/_domain_name_.conf
-```
-
-Change all instances of `_domain_name_` in the file with the website address
-
-## Enable the Changes & Test
-
-Check if there are no errors in nginx
-```
-sudo nginx -t
-```
-
-If it's fine, reload
-```
-sudo service nginx reload
-```
-
-Test the SSL certificate, this setup should get an A+
-```
-https://www.ssllabs.com/ssltest/analyze.html?d=_domain_name_
-```
-
-## Certificate Auto-Renewal
-
-Let's Encrypt certificates are valid for 90 days, but it's recommended that you renew the certificates every 60 days to allow a margin of error.
-
-### Automatic Renewal (Ubuntu 24.04)
-
-Ubuntu 24.04 automatically configures certificate renewal via systemd timer. Verify it's active:
-```
-systemctl list-timers | grep certbot
-```
-
-You should see `certbot.timer` scheduled to run twice daily.
-
-Check the timer status:
-```
-sudo systemctl status certbot.timer
-```
-
-### Manual Renewal (Testing)
-
-To manually test renewal without waiting:
-```
+systemctl list-timers certbot.timer
 sudo certbot renew --dry-run
 ```
 
-To force renewal:
-```
-sudo certbot renew
-```
+Let's Encrypt no longer sends an email when a certificate is about to expire. The [health check](Automation.md#watch-the-server) warns you instead.
 
-After renewal, nginx automatically reloads via the systemd timer.
+## One Certificate for All Subdomains
 
-### Cloudflare DNS Challenge (Optional)
+A wildcard certificate covers `*.example.com`. Let's Encrypt gives it only to someone who can change the domain's DNS records, so certbot needs access to your DNS provider. This is how it works with Cloudflare.
 
-If you need wildcard certificates or DNS-based verification, install the Cloudflare plugin:
+Install the plugin
 ```
 sudo apt install python3-certbot-dns-cloudflare
 ```
 
-Create Cloudflare credentials file:
+In Cloudflare, create an API token with the permission **Zone → DNS → Edit** for this one domain, and put it into a file that only root can read
 ```
-sudo mkdir -p /etc/letsencrypt/.secrets
-sudo nano /etc/letsencrypt/.secrets/cloudflare.ini
-```
-
-Add your Cloudflare API token:
-```
-dns_cloudflare_api_token = YOUR_API_TOKEN_HERE
+sudo install -m 600 /dev/null /etc/letsencrypt/cloudflare.ini
+echo 'dns_cloudflare_api_token = YOUR_TOKEN' | sudo tee /etc/letsencrypt/cloudflare.ini
 ```
 
-Secure the file:
+Get the certificate. It renews itself like the others
 ```
-sudo chmod 600 /etc/letsencrypt/.secrets/cloudflare.ini
-```
-
-Obtain wildcard certificate:
-```
-sudo certbot certonly --dns-cloudflare \
-  --dns-cloudflare-credentials /etc/letsencrypt/.secrets/cloudflare.ini \
-  -d example.com -d "*.example.com"
+sudo certbot certonly --dns-cloudflare --dns-cloudflare-credentials /etc/letsencrypt/cloudflare.ini -d example.com -d "*.example.com"
 ```
 
-**Note**: Renewal happens automatically via the systemd timer for all certificates, including DNS-validated ones.
-
-**NEXT STEP** -> [Automation](Automation.md) - Set up automated backups for your site
+`create-site.sh` finds a wildcard certificate by itself and uses it for new subdomains.

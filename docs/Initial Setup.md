@@ -1,359 +1,208 @@
-- **Initial Setup**
-- [Install LEMP Stack](Install%20LEMP.md)
-- [Wordpress](Wordpress.md)
-- [SSL Let's Encrypt](SSL%20Let's%20Encrypt.md)
-- [Automation](Automation.md)
+**Guides**: **1. Initial Setup** → [2. Install LEMP](Install%20LEMP.md) → [3. WordPress](Wordpress.md) → [4. Automation](Automation.md) → [5. Security Monitoring](Security%20Monitoring.md) → [6. Maintenance](Maintenance.md)
 
 # Initial Setup
 
-[source](https://www.digitalocean.com/community/tutorials/how-to-connect-to-your-droplet-with-ssh)
+## Choose Your Names
 
-## Choose a Username & Server Alias
+Words between underscores stand for something of yours. Download this repository to your computer, open the guides and `.zshrc` in a text editor, and replace these everywhere:
 
-1. Open these documents on a file editor and replace every instance of `_user_` with the username you'd like to use on your server.
-2. Open these documents on a file editor and replace every instance of `_server_alias_` with the server alias you'd like to use for your server.
+- `_user_` → the username you want on the server
+- `_server_alias_` → a short name for the server, for example `web1`
+- `_ip_of_the_server_` → its IP address, which you get in the next step
 
-**PS:Anything you see in this repo that's in between underscores are placeholders to be replaced, make sure you do that for every instance.**
+You can then copy every command as it is.
 
-## Create a Server
+## Create the Server
 
-Create an Ubuntu 24.04 LTS server with your preferred VPS provider (Hetzner, DigitalOcean, Vultr, AWS, etc.).
+Any provider works: Hetzner, DigitalOcean, Vultr, AWS and so on.
 
-### Server Requirements
+- **System**: Ubuntu 26.04 LTS
+- **Memory**: 2 GB or more (1 GB works for one small site)
+- **Disk**: 20 GB or more. Backups need several times the size of your sites
+- **SSH key**: upload your public key while you create the server
+- **Provider's firewall**, if there is one: open ports 22, 80 and 443
 
-- **OS**: Ubuntu 24.04 LTS (64-bit)
-- **RAM**: Minimum 1GB (2GB+ recommended for multiple sites)
-- **Storage**: 20GB+ (to accommodate backups)
-- **SSH Access**: Required
-
-### Server Creation Steps
-
-The exact steps vary by provider, but generally:
-
-1. **Choose OS**: Select **Ubuntu 24.04 LTS** (not Ubuntu 22.04 or 20.04)
-2. **Select Size**: Choose appropriate CPU/RAM for your needs
-3. **SSH Key**: Upload or paste your SSH public key during creation
-   - Most providers handle this automatically
-   - No need to manually configure `.pem` files or move keys
-4. **Firewall/Security**: Configure to allow:
-   - **SSH** (port 22, or your custom port)
-   - **HTTP** (port 80)
-   - **HTTPS** (port 443)
-5. **Create Server**: Complete creation and note your **server IP address**
-
-### Update Placeholders
-
-Open these documentation files in a text editor and replace all instances:
-- `_ip_of_the_server_` → Your actual server IP address
-- `_user_` → Your chosen username (e.g., `deploy`, `admin`, etc.)
-- `_server_alias_` → A short name for SSH config (e.g., `prod-server`)
-
-### SSH Login
-
-First, connect to your server:
+Log in. Some providers use `root` instead of `ubuntu`
 ```
 ssh ubuntu@_ip_of_the_server_
 ```
 
-If using a custom SSH port, specify it with `-p`:
+The first time, your computer asks whether you trust the server. Type `yes`.
+
+## Create Your User
+
+Create a user of your own. It has no password: you log in with your SSH key
 ```
-ssh -p _port_number_ ubuntu@_ip_of_the_server_
+sudo adduser --disabled-password --gecos "" _user_
 ```
 
-The first time you connect, you'll see a fingerprint warning:
+Let it use `sudo` without a password
 ```
-The authenticity of host '[_ip_of_the_server_]:_port_number_ ([_ip_of_the_server_]:_port_number_)' can't be established.
-ECDSA key fingerprint is SHA256:CsYXAxsTdjpbTwc21AlfXId/h0FSyNct3NOdDtlmJf1.
-Are you sure you want to continue connecting (yes/no)?
-```
-
-Go ahead and type `yes` to continue to connect. Here, your computer is telling you that the remote server is not recognized. Since this is your first time connecting, this is expected.
-
-### Remote SSH Config
-
-Skip this step if you're not using a custom SSH Port
-
-Edit server SSH Config file, change the port and save
-```
-sudo nano /etc/ssh/sshd_config
+echo '_user_ ALL=(ALL:ALL) NOPASSWD: ALL' | sudo tee /etc/sudoers.d/_user_
+sudo chmod 440 /etc/sudoers.d/_user_
 ```
 
-Restart SSH service
+Give it the SSH key you just logged in with
 ```
-sudo service sshd restart
-```
-
-### Create a New User
-
-**Instead of using the default user, create a new user for increased security**
-
-First, connect to your server as ubuntu user and create the new user:
-```
-sudo adduser _user_  --disabled-password
+sudo install -d -m 700 -o _user_ -g _user_ /home/_user_/.ssh
+sudo install -m 600 -o _user_ -g _user_ ~/.ssh/authorized_keys /home/_user_/.ssh/authorized_keys
 ```
 
-In order to remove the password requirement from the new user, open visudo
-```
-sudo visudo
-```
-
-At the end of the file add this:
-```
-# Remove password requirement for _user_
-_user_ ALL=(ALL:ALL) NOPASSWD: ALL
-```
-
-Switch to the new account so that the directory and file that you create will have the proper ownership.
-```
-sudo su - _user_
-```
-
-Create the necessary files and open the authorized_keys file
-```
-mkdir .ssh
-chmod 700 .ssh
-touch .ssh/authorized_keys
-chmod 600 .ssh/authorized_keys
-nano .ssh/authorized_keys
-```
-
-Paste your SSH public key (the same one you used when creating the server), save and close the file
-
-Login to the server with your new user:
-```
-ssh _user_@_ip_of_the_server_
-```
-
-Or with custom port:
-```
-ssh -p _port_number_ _user_@_ip_of_the_server_
-```
-
-Remove the ubuntu user
-```
-sudo userdel -r ubuntu
-```
-
-### Local SSH Config
-
-Configure local ssh config file for easier connection
-```
-nano ~/.ssh/config
-```
-
-Create an alias using this template
+On your computer, add the server to `~/.ssh/config`
 ```
 Host _server_alias_
 Hostname _ip_of_the_server_
 User _user_
-Port _port_number_ (remove this line if using port 22)
 ```
 
-**If you're using a custom SSH port, configure your firewall to allow that port and block port 22**
-
-## Install oh-my-zsh
-
-**Note**: If you don't want to use `oh-my-zsh`, you can skip this part
-
-zsh needs to be installed before `oh-my-zsh`
+Log in with the new user. All further commands run as this user
 ```
-sudo apt-get install zsh
+ssh _server_alias_
 ```
 
-and it needs to be made the default shell
+Remove the user that the provider created, if there is one
 ```
-sudo chsh -s $(which zsh) `whoami`
-```
-
-And to install `oh-my-zsh`
-```
-sh -c "$(wget https://raw.githubusercontent.com/robbyrussell/oh-my-zsh/master/tools/install.sh -O -)"
+sudo userdel -r ubuntu
 ```
 
-### Customize oh-my-zsh
+## Lock Down SSH
 
-First get ownership of the user folder
+Bots try passwords on every server, all day. Turn off passwords and the root login, so that only your key works. The file name starts with `00` because SSH uses the first value it finds, and some providers ship a file that turns passwords back on
 ```
-sudo chown -R _user_ ~/
-```
-
-Install `Powerlevel10k Theme`
-```
-git clone --depth=1 https://github.com/romkatv/powerlevel10k.git ${ZSH_CUSTOM:-$HOME/.oh-my-zsh/custom}/themes/powerlevel10k
+printf 'PermitRootLogin no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n' | sudo tee /etc/ssh/sshd_config.d/00-hardening.conf
+sudo sshd -t && sudo systemctl restart ssh
 ```
 
-Install `zsh-syntax-highlighting Plugin`
+**Before you close this window**, log in from a second one. Then check on your computer that a password is refused. It should say `Permission denied (publickey)`
 ```
-git clone https://github.com/zsh-users/zsh-syntax-highlighting.git ~/.oh-my-zsh/custom/plugins/zsh-syntax-highlighting
-```
-
-Move the configuration file to server
-```
-scp .zshrc _server_alias_:/home/_user_/
+ssh -o PubkeyAuthentication=no _server_alias_
 ```
 
-Activate the configuration
+## Set the Hostname and Time Zone
+
+The hostname appears in alerts, and logs and scheduled tasks use the time zone. `UTC` avoids surprises when clocks change
 ```
-source ~/.zshrc
+sudo hostnamectl hostname _server_alias_
+sudo timedatectl set-timezone UTC
 ```
 
-Install `bc` to display `load`
-```
-sudo apt-get install bc
-```
+## Update the System
 
-## Do a System Update & Upgrade
-
-Update the system
 ```
-sudo apt-get update && sudo apt-get upgrade && sudo apt-get dist-upgrade
-```
-
-And cleanup
-```
-sudo apt-get autoclean && sudo apt-get autoremove
-```
-
-Restart the server
-```
+sudo apt update && sudo apt full-upgrade
+sudo apt autoremove
 sudo reboot
 ```
 
-## Setup a Basic Firewall
+From now on, Ubuntu installs its security updates every day by itself. Check that both lines end in `"1"`
+```
+cat /etc/apt/apt.conf.d/20auto-upgrades
+```
 
+Some updates need a restart. Let the server do that at a quiet hour
 ```
-sudo ufw app list
+printf 'Unattended-Upgrade::Automatic-Reboot "true";\nUnattended-Upgrade::Automatic-Reboot-Time "04:30";\n' | sudo tee /etc/apt/apt.conf.d/52reboot
 ```
 
-**If using custom SSH port**: Allow custom SSH port
-```
-sudo ufw allow _port_number_
-```
-**If not using custom SSH port**: Make sure `OpenSSH` is listed under `Available applications` and then, add it to allowed list
+## Set Up the Firewall
+
+Allow SSH and the websites, and nothing else
 ```
 sudo ufw allow OpenSSH
-```
-
-Enable the firewall
-```
+sudo ufw allow http
+sudo ufw allow https
 sudo ufw enable
-```
-
-Check status of the Firewall
-```
 sudo ufw status
 ```
 
-We can increase security by rate limiting using Fail2ban
+Fail2ban blocks addresses that keep trying to log in
 ```
 sudo apt install fail2ban
-sudo service fail2ban start
+sudo fail2ban-client status sshd
 ```
 
 ## Add Swap Space
 
-[source](https://www.digitalocean.com/community/tutorials/how-to-add-swap-space-on-ubuntu-20-04)
-
-Check if there is already a swap space
+Swap keeps the server alive when the memory is full. Check whether there is some already
 ```
 sudo swapon --show
 ```
 
-If there is no output, then there is no swap space. Create it with these lines (size is `1GB` in this example)
+If that shows nothing, create 1 GB
 ```
 sudo fallocate -l 1G /swapfile
 sudo chmod 600 /swapfile
 sudo mkswap /swapfile
 sudo swapon /swapfile
-```
-
-Check if swap is on
-```
-sudo swapon --show
-```
-
-Example output
-```
-NAME      TYPE  SIZE USED PRIO
-/swapfile file 1024M   0B   -2
-```
-
-To make swap permanent
-```
-sudo cp /etc/fstab /etc/fstab.bak
 echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
 ```
 
-To tweak the settings open `sysctl.conf`
+Use it only when it is really needed
 ```
-sudo nano /etc/sysctl.conf
-```
-
-Add these lines to the end of the file and save
-```
-vm.swappiness=10
-vm.vfs_cache_pressure=50
+printf 'vm.swappiness=10\nvm.vfs_cache_pressure=50\n' | sudo tee /etc/sysctl.d/60-swap.conf
+sudo systemctl restart systemd-sysctl
 ```
 
-## Install htop
+## Create the Folders
+
+| Folder | What it is for |
+| --- | --- |
+| `~/www` | The websites, one folder each |
+| `~/apps` | The scripts of this repository |
+| `~/backups` | Backups |
+| `~/logs` | Logs |
+| `~/cache` | nginx's page cache |
+| `~/purge` | Where a website asks for its cache to be cleared |
 
 ```
-sudo apt-get install htop
+mkdir -p ~/www ~/apps/sites.d ~/backups ~/logs ~/cache ~/purge
 ```
 
-## System Usage on Welcome Message
-
-Install `landscape-common`
+Every website runs as a user of its own (see [Site Users](Site%20Users.md)). nginx and those users pass through your home folder to reach the websites, but they must not look around in it. `711` means exactly that
 ```
-sudo apt-get install landscape-common
+chmod 711 ~ ~/www ~/cache ~/purge
 ```
 
-## Create Folder Structure
-
-- Websites will be created under `/home/_user_/www` folder
-- Logs will be under `/home/_user_/logs`
-- Backups will be under `/home/_user_/backups`
-- Cache will be under `/home/_user_/cache`
-- Apps and scripts used will be under `/home/_user_/apps`
-
-So, under `/home/_user_` it should look like
-
+Close the rest. Backups hold passwords and personal data, `apps` holds scripts that run as root, and logs show your visitors' addresses
 ```
-+-- apps
-+-- backups
-+-- cache
-+-- logs
-+-- www
-    +-- html
-    +-- website.com
+chmod 700 ~/backups
+chmod 750 ~/apps ~/logs
+sudo chgrp www-data ~/logs
 ```
 
-Create the necessary folders
+Upload the scripts from your computer, in the folder of this repository
 ```
-mkdir /home/_user_/apps
-mkdir /home/_user_/apps/sites.d
-mkdir /home/_user_/backups
-mkdir /home/_user_/cache
-mkdir /home/_user_/logs
-mkdir /home/_user_/www
-mkdir /home/_user_/www/html
+scp -r apps/* _server_alias_:apps/
 ```
 
-`apps/sites.d/` holds the **site registry** — one file per site recording which database, files, and certificate belong to it (see the WordPress and Automation guides).
+## Optional
 
-### Deploy the management scripts
-
-Upload the `apps/` directory from this repo to the server (mirrors how `nginx/` is uploaded later):
+**Another SSH port.** It keeps the logs quiet, but does not make the server safer. Open the port in your provider's firewall first, or you lock yourself out. This sets port 2222 for SSH, the firewall and Fail2ban
 ```
-scp -r apps/* _server_alias_:/home/_user_/apps/
+echo 'Port 2222' | sudo tee /etc/ssh/sshd_config.d/10-port.conf
+printf '[sshd]\nport = 2222\n' | sudo tee /etc/fail2ban/jail.d/port.local
+sudo ufw allow 2222
+sudo systemctl daemon-reload
+sudo systemctl restart ssh.socket fail2ban
 ```
-The scripts and their `lib/` are deployed together as one unit. (`apps/deploy.sh` is an optional convenience that does this with safety rails.)
+Add `Port 2222` to `~/.ssh/config` on your computer, log in from a second window, and only then close the old port with `sudo ufw delete allow OpenSSH`.
 
-Set correct permissions for Ubuntu 24.04
+**System information at login, and a process viewer**
 ```
-chmod 775 /home/_user_/www
+sudo apt install landscape-common htop
 ```
 
-**Note**: Ubuntu 24.04 changed default home directory permissions to 750. The `chmod 775` on the www folder is required for nginx (www-data) to access your sites. Combined with the `gpasswd -a www-data _user_` command during LEMP installation, this ensures proper permissions.
+**A nicer shell**: zsh with oh-my-zsh, the Powerlevel10k theme and command highlighting
+```
+sudo apt install zsh bc
+sudo chsh -s "$(which zsh)" _user_
+sh -c "$(wget https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh -O -)"
+git clone --depth=1 https://github.com/romkatv/powerlevel10k.git ~/.oh-my-zsh/custom/themes/powerlevel10k
+git clone https://github.com/zsh-users/zsh-syntax-highlighting.git ~/.oh-my-zsh/custom/plugins/zsh-syntax-highlighting
+```
+Then upload the configuration from your computer, and log in again
+```
+scp .zshrc _server_alias_:
+```
 
-**NEXT STEP** -> [Install LEMP Stack](Install%20LEMP.md)
+**NEXT STEP** → [Install LEMP](Install%20LEMP.md)

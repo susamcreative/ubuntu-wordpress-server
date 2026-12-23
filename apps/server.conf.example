@@ -1,35 +1,35 @@
-# server.conf — instance configuration (Task P1.4, DESIGN §7.1)
+# server.conf — the settings of this server
 #
-# Copy to ~/apps/server.conf and fill in. Scripts source this if present and fall
-# back to the built-in defaults below if absent, so a fresh install works before
-# any configuration. This file is INSTANCE STATE — never committed (see .gitignore).
+# Copy this file to ~/apps/server.conf, change what you need, and close it to others:
+#   cp ~/apps/server.conf.example ~/apps/server.conf && chmod 600 ~/apps/server.conf
+# Every line can be left out: the values below are the defaults.
 
-ADMIN_EMAIL="admin@example.com"        # WP admin email for created sites
-CERTBOT_EMAIL="admin@example.com"      # Let's Encrypt account email (expiry warnings)
-WEBHOOK_URL=""                          # health-check notifications (Make.com, Zapier, ...)
+ADMIN_EMAIL="admin@example.com"     # admin email of new WordPress sites
+CERTBOT_EMAIL="admin@example.com"   # Let's Encrypt account, for important notices
+WEBHOOK_URL=""                      # where problems are sent (Make.com, Zapier, n8n, ...)
+PHP_VERSION="8.5"                   # PHP of new sites
 
-# Alert thresholds
-DISK_WARN_THRESHOLD=80
+# --- health-check.sh ---
+DISK_WARN_THRESHOLD=80              # percent
 DISK_CRIT_THRESHOLD=90
-SSL_WARN_DAYS=30
+SSL_WARN_DAYS=14                    # days before a certificate expires; certbot renews earlier
 SSL_CRIT_DAYS=7
-ERROR_WARN_COUNT=10
+ERROR_WARN_COUNT=10                 # errors of one site in 24 hours
 ERROR_CRIT_COUNT=50
-ALERT_THROTTLE_HOURS=24
+ALERT_THROTTLE_HOURS=24             # a problem that lasts is sent again after this time
 
-# Retention
-PREDROP_DUMP_RETENTION_DAYS=30
+# --- backup.sh: how many days to keep ---
 BACKUP_RETENTION_DAILY=31
 BACKUP_RETENTION_WEEKLY=91
 BACKUP_RETENTION_MONTHLY=366
-REGISTRY_SNAPSHOT_KEEP=30
+BACKUP_RETENTION_REMOVED=30         # the database of a removed site
 
-# WordPress security scanner (security-check.sh)
-# Generate the separate free API token under Wordfence Account → Integrations.
-# This is NOT a Wordfence plugin license key. Keep server.conf chmod 600.
-WORDFENCE_API_TOKEN=""
-SECURITY_WEBHOOK_URL=""           # empty = reuse WEBHOOK_URL
-SECURITY_FETCH_INTERVAL_HOURS=24  # Wordfence feed is large; scans reuse cache
-SECURITY_FEED_MAX_AGE_HOURS=48
+# --- security-check.sh ---
+WORDFENCE_API_TOKEN=""              # free: Wordfence account > Integrations (not a plugin licence key)
+SECURITY_WEBHOOK_URL=""             # empty: WEBHOOK_URL
+SECURITY_FETCH_INTERVAL_HOURS=24    # how often the list of vulnerabilities is downloaded
+SECURITY_FEED_MAX_AGE_HOURS=48      # with an older list, a scan counts as incomplete
 SECURITY_CHECKSUM_MAX_AGE_HOURS=168
-SECURITY_WEBHOOK_THROTTLE_HOURS=24
+SECURITY_WEBHOOK_THROTTLE_HOURS=24  # an unchanged result is sent again after this time
+SECURITY_REPORT_KEEP_DAYS=90
+SECURITY_QUIET_NONLIVE="no"         # yes: dev, staging and blueprint sites report only signs of a break-in

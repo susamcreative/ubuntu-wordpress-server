@@ -40,11 +40,6 @@ function writeJson(mixed $value): void
     echo $json, "\n";
 }
 
-function isListArray(array $value): bool
-{
-    return array_keys($value) === range(0, count($value) - 1);
-}
-
 /**
  * Accept Wordfence's keyed feed plus common API envelope variants so provider
  * changes fail at validation rather than silently producing zero matches.
@@ -394,6 +389,9 @@ function inventory(string $root): array
             $candidates = [];
             if (is_dir($path)) {
                 foreach (glob($path . '/*.php') ?: [] as $candidate) {
+                    if (!is_file($candidate)) {
+                        continue;     // a pipe with this name would block the scan forever
+                    }
                     $candidates[] = $candidate;
                 }
             } elseif (strtolower(pathinfo($path, PATHINFO_EXTENSION)) === 'php') {
@@ -1622,7 +1620,7 @@ function scanChecksums(string $root, array $components, string $cacheDir): array
     return [$findings, $errors];
 }
 
-function siteVerdict(array $findings, array $errors, bool $live = true): string
+function siteVerdict(array $findings, array $errors, bool $quiet = false): string
 {
     $hasLowConfidenceIndicator = false;
     $hasObservation = false;
@@ -1637,7 +1635,7 @@ function siteVerdict(array $findings, array $errors, bool $live = true): string
             return 'LIKELY_COMPROMISED';
         }
     }
-    if (!$live) {
+    if ($quiet) {
         foreach ($findings as $finding) {
             if ($finding['category'] === 'integrity') {
                 return 'SUSPICIOUS';
@@ -1749,7 +1747,6 @@ function findingSummary(array $findings): array
         'configuration' => 0,
     ];
     $components = [];
-    $severityRank = ['low' => 1, 'moderate' => 2, 'high' => 3, 'critical' => 4];
 
     foreach ($findings as $finding) {
         $category = (string) ($finding['category'] ?? 'other');
@@ -1779,8 +1776,8 @@ function findingSummary(array $findings): array
         $components[$key]['_findings'][] = $finding;
         $severity = (string) ($finding['severity'] ?? 'low');
         if (
-            ($severityRank[$severity] ?? 0)
-            > ($severityRank[$components[$key]['highest_severity']] ?? 0)
+            severityValue($severity)
+            > severityValue($components[$key]['highest_severity'])
         ) {
             $components[$key]['highest_severity'] = $severity;
         }
@@ -1965,7 +1962,7 @@ function reportActions(array $sites): array
         'observations' => [],
     ];
     foreach ($sites as $site) {
-        $live = (bool) ($site['live'] ?? true);
+        $quiet = (bool) ($site['quiet'] ?? false);
         if (($site['errors'] ?? []) !== []) {
             $result['prompt_actions'][] = [
                 'priority' => 'high',
@@ -1992,8 +1989,8 @@ function reportActions(array $sites): array
         $configurationGroups = ['immediate_actions' => [], 'prompt_actions' => []];
         foreach ($site['findings'] ?? [] as $finding) {
             $category = (string) ($finding['category'] ?? '');
-            // Non-live sites only matter when they show compromise evidence.
-            if (!$live && !in_array($category, ['indicator', 'integrity'], true)) {
+            // A quiet site only counts when it shows signs of a break-in.
+            if ($quiet && !in_array($category, ['indicator', 'integrity'], true)) {
                 continue;
             }
             if ($category === 'vulnerability') {
@@ -2104,9 +2101,12 @@ function scanSite(
     string $feedPath,
     string $mode,
     string $checksumCache,
-    string $siteType = 'production'
+    string $siteType = 'production',
+    bool $quietNonlive = false
 ): array {
-    $live = in_array(strtolower(trim($siteType)), ['', 'production'], true);
+    // An unknown type counts as live, so a typing mistake never silences a site.
+    $live = !in_array(strtolower(trim($siteType)), ['dev', 'staging', 'blueprint'], true);
+    $quiet = $quietNonlive && !$live;
     $errors = [];
     if (!is_dir($root) || !is_readable($root)) {
         return [
@@ -2171,7 +2171,8 @@ function scanSite(
         'doc_root' => $root,
         'site_type' => $siteType,
         'live' => $live,
-        'verdict' => siteVerdict($findings, $errors, $live),
+        'quiet' => $quiet,
+        'verdict' => siteVerdict($findings, $errors, $quiet),
         'scan_complete' => $errors === [],
         'summary' => findingSummary($findings),
         'inventory' => $components,
@@ -2481,7 +2482,8 @@ switch ($command) {
             $argv[4],
             $argv[5],
             $argv[6],
-            $argv[7] ?? 'production'
+            $argv[7] ?? 'production',
+            ($argv[8] ?? '') === 'quiet-nonlive'
         ));
         break;
 

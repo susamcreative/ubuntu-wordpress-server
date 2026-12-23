@@ -41,10 +41,6 @@ export DEFAULT_USER="$USER"
 ZSH_THEME="powerlevel10k/powerlevel10k"
 plugins=(git z zsh-syntax-highlighting)
 
-# User configuration
-export PATH="/opt/local/bin:/opt/local/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-# export MANPATH="/usr/local/man:$MANPATH"
-
 source $ZSH/oh-my-zsh.sh
 
 # Get specified files and total size in human readable form

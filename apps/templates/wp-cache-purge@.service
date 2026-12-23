@@ -1,0 +1,9 @@
+# Clears one site's page cache. nginx owns the cache files, so this runs as nginx's
+# user. PHP runs as the site's user and is not allowed to delete them itself.
+[Unit]
+Description=Clear the page cache of %i
+
+[Service]
+Type=oneshot
+User=www-data
+ExecStart=/usr/bin/find /home/_user_/cache/%i -mindepth 1 -delete

@@ -1,0 +1,11 @@
+# Watches the folder where a site asks for its page cache to be cleared.
+# Installed per site: wp-cache-purge@example.com.path
+[Unit]
+Description=Watch for page cache clearing by %i
+
+[Path]
+PathChanged=/home/_user_/purge/%i
+Unit=wp-cache-purge@%i.service
+
+[Install]
+WantedBy=multi-user.target

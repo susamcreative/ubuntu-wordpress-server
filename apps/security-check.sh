@@ -24,13 +24,9 @@
 #   --force         Send the webhook even when the result is unchanged.
 #   -h, --help      Show this help.
 #
-# CONFIGURATION (apps/server.conf):
-#   WORDFENCE_API_TOKEN=""              Required for live vulnerability updates
-#   SECURITY_WEBHOOK_URL=""             Defaults to WEBHOOK_URL
-#   SECURITY_FETCH_INTERVAL_HOURS=24
-#   SECURITY_FEED_MAX_AGE_HOURS=48
-#   SECURITY_CHECKSUM_MAX_AGE_HOURS=168
-#   SECURITY_WEBHOOK_THROTTLE_HOURS=24
+# Its settings, the token for the vulnerability list among them, are in server.conf.
+#
+# Run it as root (root's crontab, or sudo): only root can read every site's files.
 #
 # EXIT:
 #   0  No actionable findings (NO_INDICATORS or ADVISORY)
@@ -38,21 +34,9 @@
 #   2  Scan incomplete, configuration error, or intelligence unavailable
 #
 set -uo pipefail
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib/common.sh"
 
-case "${1:-}" in
-    -h|--help)
-        awk 'NR==1&&/^#!/{next} /^#/{sub(/^#[[:space:]]?/,"");print;next}{exit}' "$0"
-        exit 0
-        ;;
-esac
-
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
-source "${SCRIPT_DIR}/lib/common.sh"
-source "${SCRIPT_DIR}/lib/registry.sh"
-require_lib 1
-load_server_conf
-
-SECURITY_HELPER="${SCRIPT_DIR}/lib/security-scan.php"
+SECURITY_HELPER="${_LIB_DIR}/security-scan.php"
 : "${WORDFENCE_API_URL:=https://www.wordfence.com/api/intelligence/v3/vulnerabilities/production}"
 : "${WORDFENCE_API_TOKEN:=}"
 : "${SECURITY_WEBHOOK_URL:=${WEBHOOK_URL:-}}"
@@ -65,8 +49,10 @@ SECURITY_HELPER="${SCRIPT_DIR}/lib/security-scan.php"
 : "${SECURITY_FEED_CACHE:=${SECURITY_CACHE_DIR}/wordfence-v3.json}"
 : "${SECURITY_REPORT_DIR:=${LOGS_ROOT}/security-reports}"
 : "${SECURITY_LOG_FILE:=${LOGS_ROOT}/security-check.log}"
+: "${SECURITY_REPORT_KEEP_DAYS:=90}"
+: "${SECURITY_QUIET_NONLIVE:=no}"
 : "${SECURITY_STATE_FILE:=${LOGS_ROOT}/.security-check-webhook}"
-: "${SECURITY_LOCK_FILE:=/tmp/.wordpress-security-check.lock}"
+: "${SECURITY_LOCK_FILE:=${SECURITY_CACHE_DIR}/.lock}"
 : "${SECURITY_PHP_MEMORY_LIMIT:=1024M}"
 
 MODE="quick"
@@ -95,10 +81,7 @@ while [ $# -gt 0 ]; do
         --offline) OFFLINE=true; shift ;;
         --quiet) QUIET=true; shift ;;
         --force) FORCE=true; shift ;;
-        -h|--help)
-            awk 'NR==1&&/^#!/{next} /^#/{sub(/^#[[:space:]]?/,"");print;next}{exit}' "$0"
-            exit 0
-            ;;
+        -h|--help) show_help "${BASH_SOURCE[0]}"; exit 0 ;;
         *) usage_error "Unknown option: $1" ;;
     esac
 done
@@ -143,30 +126,8 @@ log_line() {
     printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$message" >> "$SECURITY_LOG_FILE"
 }
 
-file_age_hours() {
-    local path=$1 modified now
-    if modified=$(stat -c %Y "$path" 2>/dev/null); then
-        :
-    elif modified=$(stat -f %m "$path" 2>/dev/null); then
-        :
-    else
-        printf '%s\n' "999999"
-        return
-    fi
-    now=$(date +%s)
-    printf '%s\n' $(( (now - modified) / 3600 ))
-}
-
-file_modified_epoch() {
-    local path=$1
-    if stat -c %Y "$path" 2>/dev/null; then
-        return
-    fi
-    if stat -f %m "$path" 2>/dev/null; then
-        return
-    fi
-    printf '%s\n' "0"
-}
+modified_at() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0; }     # GNU, or a Mac in the tests
+file_age_hours() { echo $(( ($(date +%s) - $(modified_at "$1")) / 3600 )); }
 
 FEED_CACHE_VALID=false
 if [ -f "$SECURITY_FEED_CACHE" ] \
@@ -311,7 +272,8 @@ scan_one_site() {
     fi
     feed_path="$ACTIVE_FEED"
     if ! php_security scan-site \
-        "$domain" "$root" "$feed_path" "$MODE" "$SECURITY_CHECKSUM_CACHE" "$site_type" > "$result_path"; then
+        "$domain" "$root" "$feed_path" "$MODE" "$SECURITY_CHECKSUM_CACHE" "$site_type" \
+        "$([ "$SECURITY_QUIET_NONLIVE" = yes ] && echo quiet-nonlive)" > "$result_path"; then
         log_line "Site scan helper failed: ${domain}"
         rm -f "$result_path"
         return 1
@@ -327,7 +289,7 @@ if [ -n "$SELECTED_SITE" ]; then
         usage_error "Site is not registered: $SELECTED_SITE"
     fi
     site_count=1
-    printf '%s\t%s\t%s\n' "$SELECTED_SITE" "${REG_DOC_ROOT:-}" "${REG_TYPE:-production}" >> "$SITE_MANIFEST"
+    printf '%s\t%s\t%s\n' "$SELECTED_SITE" "$REG_DOC_ROOT" "$REG_TYPE" >> "$SITE_MANIFEST"
 else
     while IFS= read -r domain; do
         [ -n "$domain" ] || continue
@@ -337,7 +299,7 @@ else
             continue
         fi
         site_count=$((site_count + 1))
-        printf '%s\t%s\t%s\n' "$domain" "${REG_DOC_ROOT:-}" "${REG_TYPE:-production}" >> "$SITE_MANIFEST"
+        printf '%s\t%s\t%s\n' "$domain" "$REG_DOC_ROOT" "$REG_TYPE" >> "$SITE_MANIFEST"
     done < <(registry_list)
 fi
 
@@ -367,7 +329,7 @@ fi
 REPORT_TMP="${WORK_DIR}/report.json"
 FEED_MODIFIED_EPOCH=0
 if [ "$FEED_CACHE_VALID" = true ]; then
-    FEED_MODIFIED_EPOCH=$(file_modified_epoch "$SECURITY_FEED_CACHE")
+    FEED_MODIFIED_EPOCH=$(modified_at "$SECURITY_FEED_CACHE")
 fi
 php_security report \
     "$MODE" \
@@ -382,6 +344,9 @@ REPORT_PATH="${SECURITY_REPORT_DIR}/${report_stamp}.json"
 cp "$REPORT_TMP" "$REPORT_PATH"
 cp "$REPORT_TMP" "${SECURITY_REPORT_DIR}/latest.json"
 chmod 600 "$REPORT_PATH" "${SECURITY_REPORT_DIR}/latest.json" 2>/dev/null || true
+
+# Old reports go; latest.json and the newest ones stay.
+find "$SECURITY_REPORT_DIR" -maxdepth 1 -type f -name '2*.json' -mtime "+${SECURITY_REPORT_KEEP_DAYS}" -delete 2>/dev/null || true
 
 summary_line=$(php_security summary-line "$REPORT_TMP")
 log_line "$summary_line"

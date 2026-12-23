@@ -4,12 +4,15 @@ server {
   listen 80 default_server;
   listen [::]:80 default_server;
   server_name _;
-  return 404;
+  return 444;
 }
 
 server {
   listen 443 ssl default_server;
   listen [::]:443 ssl default_server;
+  # Optional: HTTP/3, together with the "quic" lines in the site's configuration.
+  # listen 443 quic reuseport default_server;
+  # listen [::]:443 quic reuseport default_server;
   server_name _;
   ssl_reject_handshake on;
 }

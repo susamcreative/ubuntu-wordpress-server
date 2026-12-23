@@ -1,206 +1,168 @@
-- [Initial Setup](Initial%20Setup.md)
-- **Install LEMP Stack**
-- [Wordpress](Wordpress.md)
-- [SSL Let's Encrypt](SSL%20Let's%20Encrypt.md)
-- [Automation](Automation.md)
+**Guides**: [1. Initial Setup](Initial%20Setup.md) → **2. Install LEMP** → [3. WordPress](Wordpress.md) → [4. Automation](Automation.md) → [5. Security Monitoring](Security%20Monitoring.md) → [6. Maintenance](Maintenance.md)
 
 # Install LEMP
 
-[source](https://spinupwp.com/hosting-wordpress-yourself-nginx-php-mysql/)
+Linux, nginx (say "engine x"), MariaDB and PHP. All three come from their makers instead of Ubuntu, so you get the current versions and their security fixes without waiting.
 
 ## Install PHP
 
 Add the repository
 ```
-sudo add-apt-repository ppa:ondrej/php -y
+curl -sSLo /tmp/debsuryorg-archive-keyring.deb https://packages.sury.org/debsuryorg-archive-keyring.deb
+sudo dpkg -i /tmp/debsuryorg-archive-keyring.deb
+printf 'Types: deb\nURIs: https://packages.sury.org/php/\nSuites: %s\nComponents: main\nSigned-By: /usr/share/keyrings/debsuryorg-archive-keyring.gpg\n' "$(lsb_release -cs)" | sudo tee /etc/apt/sources.list.d/php.sources
 sudo apt update
 ```
 
 Install PHP 8.5
 ```
-sudo apt install php8.5-fpm php8.5-common php8.5-mysql \
-php8.5-xml php8.5-xmlrpc php8.5-curl php8.5-gd \
-php8.5-imagick php8.5-cli php8.5-dev php8.5-imap \
-php8.5-mbstring php8.5-opcache php8.5-redis \
-php8.5-soap php8.5-zip -y
+sudo apt install php8.5-fpm php8.5-cli php8.5-mysql php8.5-curl php8.5-gd php8.5-imagick \
+php8.5-intl php8.5-mbstring php8.5-redis php8.5-soap php8.5-xml php8.5-zip
 ```
 
-Configure php-fpm
+When a plugin asks for another extension, for example `imap`, install it the same way: `sudo apt install php8.5-imap`.
 
+Add the settings for WordPress. They live in a file of their own, so an update of PHP does not undo them
 ```
-sudo sed -i 's/;listen.mode = 0660/listen.mode = 0660/g' /etc/php/8.5/fpm/pool.d/www.conf
-sudo sed -i 's/;cgi.fix_pathinfo=1/cgi.fix_pathinfo=0/g' /etc/php/8.5/fpm/php.ini
-sudo sed -i "s/upload_max_filesize = .*/upload_max_filesize = 512M/" /etc/php/8.5/fpm/php.ini
-sudo sed -i "s/post_max_size = .*/post_max_size = 512M/" /etc/php/8.5/fpm/php.ini
-sudo sed -i "s/max_execution_time = .*/max_execution_time = 180/" /etc/php/8.5/fpm/php.ini
-```
-
-Check that the configuration file syntax is correct
-```
+sudo cp ~/apps/templates/php-wordpress.ini /etc/php/8.5/fpm/conf.d/99-wordpress.ini
 sudo php-fpm8.5 -t
+sudo systemctl restart php8.5-fpm
 ```
 
-Restart php-fpm
-```
-sudo service php8.5-fpm restart
-```
+Uploads can be 128 MB. To change that, change `upload_max_filesize` and `post_max_size` in this file, and `client_max_body_size` in `nginx/global/limits.conf`: the smallest of them decides.
 
 ## Install MariaDB
 
-Add the MariaDB repository for the 10.11 LTS series
+Add the repository of version 11.8, which gets updates until June 2028
 ```
-curl -LsS https://r.mariadb.com/downloads/mariadb_repo_setup | sudo bash -s -- --mariadb-server-version=10.11
+curl -LsS https://r.mariadb.com/downloads/mariadb_repo_setup | sudo bash -s -- --mariadb-server-version=11.8
 ```
 
-Install MariaDB 10.11 LTS
+Install it
 ```
-sudo apt update
 sudo apt install mariadb-server mariadb-client
 ```
 
 Secure the installation
 ```
-sudo mysql_secure_installation
+sudo mariadb-secure-installation
 ```
 
-**Important:** the management scripts authenticate as MySQL root with a **password**
-(`MYSQL_ROOT_PASS`), so root must have one — do NOT leave it on unix_socket-only auth.
+- Press Enter for the current root password (there is none)
+- `y` to switch to unix_socket authentication
+- `n` to change the root password
+- `y` to the other four questions
 
-- Type `n` for "switch to unix_socket authentication" (keep password auth)
-- Type `y` for "change/set the root password", choose a strong one and save it
-- Type `y` to remove anonymous users
-- Type `y` to disallow root login remotely
-- Type `y` to remove test database and access to it
-- Type `y` to reload privilege tables
+Only the server's own root user can now log in to the database as root, with `sudo mariadb`. There is no password that could leak.
 
-If root still has no password afterward, set one explicitly:
-```
-sudo mysql -e "ALTER USER 'root'@'localhost' IDENTIFIED BY 'YOUR_STRONG_PASSWORD'; FLUSH PRIVILEGES;"
-```
-The lifecycle scripts read this via the `MYSQL_ROOT_PASS` environment variable
-(backups don't need it — they read each site's credentials from wp-config.php).
+## Install nginx
 
-## Install Nginx
-
-[source 1](http://www.digitalocean.com/community/tutorials/how-to-optimize-nginx-configuration)
-[source 2](https://spinupwp.com/hosting-wordpress-yourself-nginx-php-mysql/)
-[source 3](https://codex.wordpress.org/Nginx)
-
-Add the official nginx **mainline** repository (the templates use `http2 on;`, which
-requires nginx ≥ 1.25.1 — the Ubuntu stable 1.24 package will fail).
+Add the repository
 ```
 curl -fsSL https://nginx.org/keys/nginx_signing.key | gpg --dearmor | sudo tee /usr/share/keyrings/nginx-archive-keyring.gpg >/dev/null
-echo "deb [signed-by=/usr/share/keyrings/nginx-archive-keyring.gpg] http://nginx.org/packages/mainline/ubuntu $(lsb_release -cs) nginx" | sudo tee /etc/apt/sources.list.d/nginx.list
+echo "deb [signed-by=/usr/share/keyrings/nginx-archive-keyring.gpg] https://nginx.org/packages/mainline/ubuntu $(lsb_release -cs) nginx" | sudo tee /etc/apt/sources.list.d/nginx.list
 printf 'Package: nginx*\nPin: origin nginx.org\nPin-Priority: 900\n' | sudo tee /etc/apt/preferences.d/nginx-org
 sudo apt update
 ```
 
-Install nginx
+Install it
 ```
-sudo apt install nginx -y
-nginx -v   # confirm 1.25.1 or newer
-```
-
-Generate the Diffie-Hellman parameters the SSL config references (do this now, before
-any site config is loaded):
-```
-sudo openssl dhparam -out /etc/ssl/certs/dhparam.pem 2048
+sudo apt install nginx
+sudo systemctl enable nginx
 ```
 
-**Note**: The nginx mainline branch receives all new features and bug fixes. It's recommended over the stable branch by nginx.org for production use.
-
-Allow Nginx in the firewall
+Make the configuration folder yours, and upload the configuration from your computer, in the folder of this repository
 ```
-sudo ufw allow 'Nginx Full'
+sudo chown -R _user_ /etc/nginx
 ```
-
-Then check status
-```
-sudo ufw status
-```
-
-Check if Nginx is working and if firewall is blocking
-```
-http://_ip_of_the_server_
-```
-
-## Configure Nginx
-
-First, get ownership of the nginx folder
-```
-sudo chown -R _user_ /etc/nginx/
-```
-
-Create a dated backup, incase the server goes crashing down!
-```
-cp /etc/nginx/nginx.conf /etc/nginx/nginx.conf.$(date "+%b_%d_%Y_%H.%M.%S")
-```
-
-Upload custom config files [source](https://github.com/deliciousbrains/wordpress-nginx)
 ```
 scp -r nginx/* _server_alias_:/etc/nginx/
 ```
 
-In order to check how many `worker_connections` there should be we will need to take a note of
-1. The number of our cpu cores
+The files contain a placeholder for your username. This fills it in (the brackets keep the command itself unchanged when you replace placeholders in this guide)
 ```
-grep processor /proc/cpuinfo | wc -l
-```
-
-2. Our server's open file limit
-```
-ulimit -n
+grep -rl '_user[_]' /etc/nginx | xargs -r sed -i "s/_user[_]/$(whoami)/g"
 ```
 
-By multiplying these two numbers, we get our `worker_connections`
-
-Take a note of that number and open nginx.conf
+Turn on the catch-all, which drops requests for domains that this server does not host
 ```
-sudo nano /etc/nginx/nginx.conf
+mkdir -p /etc/nginx/sites-enabled
+ln -s /etc/nginx/sites-available/default /etc/nginx/sites-enabled/default
 ```
 
-Edit `worker_connections`, save and close
-
-Test nginx configuration for errors
+Test the configuration and start nginx
 ```
 sudo nginx -t
+sudo systemctl restart nginx
 ```
 
-Reload nginx if no errors
+## Install Certbot
+
+It gets free certificates from Let's Encrypt and renews them
 ```
-sudo service nginx reload
+sudo apt install certbot python3-certbot-nginx
 ```
 
-In order for Nginx to correctly serve PHP you also need to ensure the `fastcgi_param  SCRIPT_FILENAME` directive is set, otherwise you will receive a blank white screen when accessing any PHP scripts. Open the `fastcgi_params` file:
+Let it tell nginx about every new certificate. Otherwise nginx goes on using the old one until it expires
 ```
-sudo nano /etc/nginx/fastcgi_params
-```
-
-Due to permission changes in Ubuntu 24.04, add nginx user to your user's group:
-```
-gpasswd -a www-data _user_
+sudo mkdir -p /etc/letsencrypt/renewal-hooks/deploy
+printf '#!/bin/sh\nsystemctl reload nginx\n' | sudo tee /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh
+sudo chmod 755 /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh
 ```
 
-Ensure the following directive exists, if not add it to the file:
+## Install the Object Cache
+
+Valkey keeps the results of database queries in memory. It is the open source continuation of Redis and works with every Redis plugin
 ```
-fastcgi_param  SCRIPT_FILENAME  $document_root$fastcgi_script_name;
+sudo apt install valkey-server
 ```
 
-Test nginx configuration for errors
+By default, everybody on the server can read and change everything in it. Give it a memory limit and a file with logins, so that each website gets its own
 ```
-sudo nginx -t
-```
-
-Restart nginx if no errors
-```
-sudo service nginx restart
-```
-
-## Install Redis
-
-```
-sudo apt install redis-server
-sudo service php8.5-fpm restart
+printf '\naclfile /etc/valkey/users.acl\nmaxmemory 256mb\nmaxmemory-policy allkeys-lru\n' | sudo tee -a /etc/valkey/valkey.conf
+echo 'user default on nopass resetkeys resetchannels -@all +ping' | sudo tee /etc/valkey/users.acl
+sudo chown valkey:valkey /etc/valkey/users.acl
+sudo chmod 640 /etc/valkey/users.acl
+sudo systemctl restart valkey-server
 ```
 
-**NEXT STEP** -> [Wordpress](Wordpress.md)
+It should answer `PONG`, and refuse everything else without a login
+```
+valkey-cli ping
+valkey-cli get x
+```
+
+## Prepare Cache Clearing
+
+nginx owns the files of its page cache, and a website is not allowed to touch them. These two files let a website ask for its cache to be cleared
+```
+for f in path service; do sed "s/_user[_]/$(whoami)/g" ~/apps/templates/wp-cache-purge@.$f | sudo tee /etc/systemd/system/wp-cache-purge@.$f; done
+sudo systemctl daemon-reload
+```
+
+## Update These Automatically Too
+
+Ubuntu's automatic updates cover only its own packages. Add the other three. You stay on PHP 8.5 and MariaDB 11.8, and get their fixes
+```
+echo 'Unattended-Upgrade::Origins-Pattern {
+  "origin=nginx,codename=${distro_codename}";
+  "origin=deb.sury.org,codename=${distro_codename}";
+  "origin=MariaDB,codename=${distro_codename}";
+};' | sudo tee /etc/apt/apt.conf.d/53wordpress-server
+```
+
+All three should be in this list
+```
+sudo unattended-upgrade --dry-run --debug 2>&1 | grep 'Allowed origins'
+```
+
+## Settings of the Scripts
+
+Set at least your email address: the scripts use it for new sites and for Let's Encrypt. The file explains every setting
+```
+cp ~/apps/server.conf.example ~/apps/server.conf
+chmod 600 ~/apps/server.conf
+nano ~/apps/server.conf
+```
+
+**NEXT STEP** → [WordPress](Wordpress.md)

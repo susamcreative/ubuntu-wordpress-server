@@ -1,296 +1,171 @@
 #!/usr/bin/env bash
 #
-# guards.sh — the only place destruction is decided/performed (Task P1.3)
-# Implements: DESIGN §6.2, §9 (safety model)
+# guards.sh — the only place where a site's database and files are destroyed
 #
-# Decision functions (can_*) are PURE: they compute allow/refuse from the
-# registry + on-disk wp-configs and have NO side effects, so every refusal path
-# is unit-testable with zero risk (TASKS §1 testability requirement). The action
-# wrappers (safe_*) call the matching can_* and only then perform the real,
-# guarded operation — the sole DROP DATABASE / docroot rm in the whole codebase.
+# The can_... functions only decide. When they refuse, GUARD_REASON says why. The safe_...
+# functions ask them first, save what is there, and then act.
 #
 
-[ -n "${_GUARDS_SH_LOADED:-}" ] && return 0
-_GUARDS_SH_LOADED=1
+GUARD_REASON=''
 
-if [ -z "${_REGISTRY_SH_LOADED:-}" ]; then
-    source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/registry.sh"
-fi
+# The real path of a folder, also when only the site's user may enter it.
+real_dir() { as_root readlink -f -- "$1" 2>/dev/null || printf '%s\n' "$1"; }
 
-GUARD_REASON=''     # set by can_* on refusal, for the caller to surface
-
-# True (0) if a wp-config under WEB_ROOT — other than the one at <exclude-docroot>
-# — references <db>. Recursive, so nested staging doc roots are covered.
-wpconfig_foreign_ref() {    # <db> <exclude-docroot>
-    local db=$1 exclude=$2 wpc dir
-    [ -d "$WEB_ROOT" ] || return 1
+# May the database of <domain> be dropped? Only when its record names exactly this
+# database, the site is not protected, and no other record or wp-config.php uses it.
+can_drop_database() {       # <db> <domain>
+    local db=$1 domain=$2 other wpc own
+    registry_read "$domain" || { GUARD_REASON="'$domain' is not registered"; return 1; }
+    [ "$REG_DB_NAME" = "$db" ] || { GUARD_REASON="the record of '$domain' names the database '$REG_DB_NAME', not '$db'"; return 1; }
+    [ "$REG_PROTECTED" != true ] || { GUARD_REASON="'$domain' is PROTECTED"; return 1; }
+    is_site_name "$db" || { GUARD_REASON="'$db' is not a website's database"; return 1; }
+    is_local_db || { GUARD_REASON="its database is on another server ($REG_DB_HOST)"; return 1; }
+    other="$(registry_list DB_NAME "$db" | grep -vxF "$domain" | head -1)"
+    [ -z "$other" ] || { GUARD_REASON="the database '$db' is also used by $other"; return 1; }
+    own="$(real_dir "$REG_DOC_ROOT")"
     while IFS= read -r wpc; do
-        dir="$(cd -- "$(dirname -- "$wpc")" && pwd -P)"
-        [ "$dir" = "$exclude" ] && continue
-        read_wpconfig "$wpc" || continue
-        [ "$WPC_DB_NAME" = "$db" ] && return 0
-    done < <(find "$WEB_ROOT" -name wp-config.php -type f 2>/dev/null)
-    return 1
-}
-
-# PURE decision: may <db> be dropped on behalf of <requesting-domain>?
-# Refuses unless the registry binds the DB to exactly this (unprotected) site and
-# no other registry record or on-disk wp-config also claims it.
-can_drop_database() {       # <db> <requesting-domain>
-    local db=$1 dom=$2
-    GUARD_REASON=''
-
-    if ! registry_read "$dom"; then
-        GUARD_REASON="site '$dom' is not in the registry"; return 1
-    fi
-    if [ "${REG_DB_NAME-}" != "$db" ]; then
-        GUARD_REASON="registry binds '$dom' to DB '${REG_DB_NAME-}', not '$db'"; return 1
-    fi
-    if [ "${REG_PROTECTED-}" = "true" ]; then
-        GUARD_REASON="site '$dom' is PROTECTED"; return 1
-    fi
-
-    local claimant others=''
-    while IFS= read -r claimant; do
-        [ "$claimant" = "$dom" ] && continue
-        others="${others}${claimant} "
-    done < <(registry_db_claimants "$db")
-    if [ -n "$others" ]; then
-        GUARD_REASON="DB '$db' is also claimed by: ${others% }"; return 1
-    fi
-
-    local exclude="${REG_DOC_ROOT-}"
-    [ -n "$exclude" ] && exclude="$(cd -- "$exclude" 2>/dev/null && pwd -P || echo "$exclude")"
-    if wpconfig_foreign_ref "$db" "$exclude"; then
-        GUARD_REASON="another site's wp-config references DB '$db'"; return 1
-    fi
+        [ "$(real_dir "$(dirname "$wpc")")" != "$own" ] || continue
+        read_wpconfig "$wpc" && [ "$WPC_DB_NAME" = "$db" ] || continue
+        GUARD_REASON="the database '$db' is also used by $(dirname "$wpc")"; return 1
+    done < <(find_wpconfigs)
     return 0
 }
 
-# PURE decision: may <path> be removed on behalf of <requesting-domain>?
-# Refuses if any OTHER registered site's DOC_ROOT lies inside <path> (a parent's
-# removal must not silently delete a nested staging site).
-can_remove_docroot() {      # <path> <requesting-domain>
-    local path=$1 dom=$2 d child
-    GUARD_REASON=''
-    path="${path%/}"
+# A database or user that a website can have, not one of the server's own.
+is_site_name() { is_valid_dbname "$1" && case "$1" in mysql|sys|information_schema|performance_schema|root|mariadb) return 1 ;; esac; }
+
+# These scripts manage local databases. Acting on a local one that happens to have the same
+# name as a remote one would be wrong.
+is_local_db() { case "$REG_DB_HOST" in ''|localhost|localhost:*|127.0.0.1|127.0.0.1:*) return 0 ;; *) return 1 ;; esac; }
+
+# May a site's folder be removed? Not while another site uses it or is inside it, registered
+# or not, such as a staging copy that a plugin made.
+can_remove_docroot() {      # <folder> <domain>
+    local path nested d; path="$(real_dir "$1")"
     while IFS= read -r d; do
-        [ "$d" = "$dom" ] && continue
-        registry_read "$d" || continue
-        child="${REG_DOC_ROOT%/}"
-        [ -z "$child" ] && continue
-        case "$child/" in
-            "$path"/*) GUARD_REASON="nested site '$d' lives inside $path"; return 1 ;;
+        [ "$d" != "$2" ] || continue
+        case "$(real_dir "$(registry_field "$d" DOC_ROOT)")/" in "$path"/*) GUARD_REASON="the site $d is in $path too"; return 1 ;; esac
+    done < <(registry_list)
+    nested="$(as_root find "$path" -mindepth 2 -name wp-config.php -type f 2>/dev/null | head -1)"
+    [ -z "$nested" ] || { GUARD_REASON="another WordPress is inside it: $(dirname "$nested")"; return 1; }
+}
+
+# May a backup replace what <domain> has now? The database has to be this site's alone:
+# after a promotion the live site uses the one of the old dev domain.
+can_restore_into() {        # <domain>
+    registry_read "$1" || { GUARD_REASON="'$1' is not registered"; return 1; }
+    can_drop_database "$REG_DB_NAME" "$1" || return 1
+    ! as_root test -f "$REG_DOC_ROOT/wp-config.php" || verify_binding "$1"
+}
+
+# May a copy that a plugin made be registered as staging? Not while it still uses the
+# database of a registered site: removing the copy would then delete the live data. The copy
+# also has to be able to log in, or its wp-config.php could name anybody's database.
+can_adopt_staging() {       # <folder>
+    local owner
+    read_wpconfig "$1/wp-config.php" && is_site_name "$WPC_DB_NAME" && is_site_name "$WPC_DB_USER" || { GUARD_REASON="no usable wp-config.php in $1"; return 1; }
+    owner="$(registry_list DB_NAME "$WPC_DB_NAME" | head -1)"
+    [ -z "$owner" ] || { GUARD_REASON="the copy still uses the live database of $owner ($WPC_DB_NAME). Make a new copy"; return 1; }
+    mysql_as "$WPC_DB_USER" "$WPC_DB_PASSWORD" --database="$WPC_DB_NAME" -e 'SELECT 1' >/dev/null 2>&1 || { GUARD_REASON="the copy cannot log in to its database $WPC_DB_NAME"; return 1; }
+}
+
+# Do the record and wp-config.php name the same database?
+verify_binding() {          # <domain>
+    registry_read "$1" || { GUARD_REASON="'$1' is not registered"; return 1; }
+    read_wpconfig "$REG_DOC_ROOT/wp-config.php" || { GUARD_REASON="cannot read $REG_DOC_ROOT/wp-config.php"; return 1; }
+    local k r w; : "${REG_DB_HOST:=localhost}"
+    for k in DB_NAME DB_USER DB_HOST TABLE_PREFIX; do
+        r="REG_$k"; w="WPC_$k"
+        [ "${!r}" = "${!w}" ] || { GUARD_REASON="$k is '${!r}' in the record but '${!w}' in wp-config.php"; return 1; }
+    done
+}
+
+# Where the records and the server disagree: one "severity|domain or folder|message" per line.
+registry_problems() {
+    local d wpc dir known='' since
+    while IFS= read -r d; do
+        registry_read "$d"; dir="$REG_DOC_ROOT"; known="$known$(real_dir "$dir")"$'\n'
+        case "$REG_STATUS" in
+            active)
+                if ! as_root test -d "$dir"; then echo "warning|$d|its folder is gone: $dir"
+                elif ! verify_binding "$d"; then echo "critical|$d|$GUARD_REASON"; fi ;;
+            *)  since=${REG_STATUS_SINCE:-0}
+                [ $(( $(date +%s) - since )) -lt 86400 ] || echo "warning|$d|has been '$REG_STATUS' for more than a day: a script stopped halfway" ;;
         esac
     done < <(registry_list)
-    return 0
-}
-
-# PURE: is a plugin-created staging install safe to ADOPT? (DESIGN §8.4)
-# Reads WPC_* from the staging wp-config as a side effect. The gate: the staging
-# database must NOT already belong to a registered (live) site — a staging clone
-# still pointing at its parent's/blueprint's DB is the §2.1 incident, caught here
-# at adoption instead of detonating at removal. 0 = safe, 1 = reject (reason set).
-can_adopt_staging() {       # <staging-domain> <docroot>
-    local sdom=$1 docroot=$2 wpc="${2}/wp-config.php"
-    GUARD_REASON=''
-    read_wpconfig "$wpc" || { GUARD_REASON="wp-config unreadable: $wpc"; return 1; }
-    [ -n "$WPC_DB_NAME" ] || { GUARD_REASON="no DB_NAME in $wpc"; return 1; }
-    local claimants; claimants="$(registry_db_claimants "$WPC_DB_NAME")"
-    if [ -n "$claimants" ]; then
-        GUARD_REASON="staging DB '${WPC_DB_NAME}' is the LIVE database of: $(echo $claimants) — broken clone, refusing to adopt"
-        return 1
-    fi
-    return 0
-}
-
-# PURE: does the registry record agree with the on-disk wp-config?
-# 0 = match, 1 = mismatch (GUARD_REASON set), 2 = wp-config unreadable.
-verify_binding() {          # <domain>
-    local dom=$1
-    GUARD_REASON=''
-    registry_read "$dom" || { GUARD_REASON="no registry record"; return 1; }
-    local wpc="${REG_DOC_ROOT}/wp-config.php"
-    read_wpconfig "$wpc" || { GUARD_REASON="wp-config unreadable: $wpc"; return 2; }
-    if [ "$WPC_DB_NAME" != "${REG_DB_NAME-}" ]; then
-        GUARD_REASON="DB_NAME registry='${REG_DB_NAME-}' wp-config='${WPC_DB_NAME}'"; return 1
-    fi
-    if [ "$WPC_DB_USER" != "${REG_DB_USER-}" ]; then
-        GUARD_REASON="DB_USER registry='${REG_DB_USER-}' wp-config='${WPC_DB_USER}'"; return 1
-    fi
-    if [ -n "${REG_TABLE_PREFIX-}" ] && [ "$WPC_TABLE_PREFIX" != "${REG_TABLE_PREFIX-}" ]; then
-        GUARD_REASON="TABLE_PREFIX registry='${REG_TABLE_PREFIX-}' wp-config='${WPC_TABLE_PREFIX}'"; return 1
-    fi
-    return 0
-}
-
-# Filesystem⇄registry orphan diff (the no-server portion of find_orphans).
-# Prints "orphan-dir <docroot>" for WP installs with no registry record, and
-# "missing <domain>" for registry records whose DOC_ROOT is gone. (The MySQL /
-# nginx / certbot diffs are added at L3.)
-find_orphans_fs() {
-    local wpc dir d found rec_root
-    # WP dirs not described by any record
     while IFS= read -r wpc; do
-        dir="$(cd -- "$(dirname -- "$wpc")" && pwd -P)"
-        found=0
-        while IFS= read -r d; do
-            registry_read "$d" || continue
-            rec_root="$(cd -- "${REG_DOC_ROOT}" 2>/dev/null && pwd -P || echo "${REG_DOC_ROOT}")"
-            [ "$rec_root" = "$dir" ] && { found=1; break; }
-        done < <(registry_list)
-        [ "$found" -eq 0 ] && printf 'orphan-dir %s\n' "$dir"
-    done < <(find "$WEB_ROOT" -name wp-config.php -type f 2>/dev/null)
-    # records whose docroot vanished
-    while IFS= read -r d; do
-        registry_read "$d" || continue
-        [ -n "${REG_DOC_ROOT-}" ] && [ ! -d "${REG_DOC_ROOT}" ] && printf 'missing %s\n' "$d"
-    done < <(registry_list)
+        dir="$(real_dir "$(dirname "$wpc")")"
+        grep -qxF "$dir" <<<"$known" || echo "warning|$dir|WordPress without a record: no backups and no security scans"
+    done < <(find_wpconfigs)
 }
 
-# PURE: resolve the promotion crash-window (DESIGN §8.2 step 10). If a new record
-# X has PROMOTED_FROM=Y, Y is still registered, and both claim the same DB, then Y
-# is the stale pre-promotion record. Echoes each stale domain (safe to delete).
-resolve_promotion_dupes() {
-    local x y
-    while IFS= read -r x; do
-        registry_read "$x" || continue
-        y="${REG_PROMOTED_FROM-}"
-        [ -z "$y" ] && continue
-        local x_db="${REG_DB_NAME-}"
-        registry_exists "$y" || continue
-        if [ "$(registry_field "$y" DB_NAME)" = "$x_db" ]; then
-            printf '%s\n' "$y"
-        fi
-    done < <(registry_list)
+# --- destroying -------------------------------------------------------------------
+
+# A folder under backups/<domain>/ that only the admin and root can open.
+backup_folder() {   # <domain> <name>
+    local dir="${BACKUP_ROOT}/$1"
+    as_root mkdir -p "$dir/$2" && as_root chown "$(id -un)" "$dir" "$dir/$2" && as_root chmod 700 "$dir" "$dir/$2" \
+        || { warning "cannot create $dir/$2" >&2; return 1; }
+    printf '%s\n' "$dir/$2"
 }
 
-# Sites stuck in a transient status (creating/promoting/removing) longer than
-# <max_age_seconds> (default 24h). STATUS_SINCE is epoch seconds (portable).
-find_stuck_operations() {   # [max_age_seconds]
-    local max=${1:-86400} now d since
-    now="$(date +%s)"
-    while IFS= read -r d; do
-        registry_read "$d" || continue
-        case "${REG_STATUS-}" in creating|promoting|removing) ;; *) continue ;; esac
-        since="${REG_STATUS_SINCE-}"
-        if [ -z "$since" ]; then printf '%s unknown-age\n' "$d"
-        elif [ "$((now - since))" -gt "$max" ]; then printf '%s %ss\n' "$d" "$((now - since))"; fi
-    done < <(registry_list)
+# Save a database before it is replaced or dropped. Prints the file. Never overwrites an
+# earlier copy: after a failed restore, the first one is the good one.
+save_database() {   # <db> <domain> <folder name>
+    local dir file n=1; dir="$(backup_folder "$2" "$3")" || return 1
+    file="$dir/$1_$(date '+%y.%m.%d_%H.%M.%S')"
+    while [ -e "$file.sql.gz" ]; do n=$((n+1)); file="${file%.n*}.n$n"; done
+    if mysqldump_root "$1" > "$file.sql" 2>/dev/null && gzip "$file.sql"; then printf '%s\n' "$file.sql.gz"; return 0; fi
+    rm -f "$file.sql"; warning "cannot save the database $1" >&2; return 1
 }
 
-# Aggregate registry convergence checks into "SEVERITY|CATEGORY|subject|message"
-# lines (DESIGN §8.7). The full health-check.sh composes this with its existing
-# disk/service/SSL/webhook checks; this is the registry-driven, no-server portion.
-registry_health_report() {
-    local d
-    # binding mismatch on active sites (the incident's precondition) — CRITICAL
-    while IFS= read -r d; do
-        registry_read "$d" || continue
-        [ "${REG_STATUS-}" = active ] || continue
-        [ -f "${REG_DOC_ROOT}/wp-config.php" ] || continue
-        verify_binding "$d" || printf 'CRITICAL|binding|%s|%s\n' "$d" "$GUARD_REASON"
-    done < <(registry_list)
-    # orphans / missing resources
-    find_orphans_fs | while IFS=' ' read -r kind subject; do
-        printf 'WARNING|orphan|%s|%s\n' "$subject" "$kind"
-    done
-    # stale pre-promotion records (handover crash window)
-    resolve_promotion_dupes | while IFS= read -r d; do
-        printf 'WARNING|dupe|%s|stale pre-promotion record (safe to delete)\n' "$d"
-    done
-    # operations stuck in a transient status
-    find_stuck_operations | while IFS=' ' read -r d age; do
-        printf 'WARNING|stuck|%s|transient status for %s\n' "$d" "$age"
-    done
+safe_drop_database() {      # <db> <domain>
+    local saved
+    can_drop_database "$1" "$2" || { warning "not dropped: $GUARD_REASON"; return 1; }
+    database_exists "$1"; case $? in 1) return 0 ;; 2) warning "the database does not answer: nothing was dropped"; return 1 ;; esac
+    saved="$(save_database "$1" "$2" pre-removal)" || return 1
+    mysql_root -e "DROP DATABASE \`$1\`" || return 1
+    info "Database saved: $saved"
+    log_operation drop-database "$1 ($2)"
 }
 
-# --- action wrappers (real destruction; L3) -----------------------------------
-
-# The ONLY DROP DATABASE in the codebase. Decides via can_drop_database, takes a
-# pre-drop dump, and only then drops. Needs MYSQL_ROOT_PASS (or user/pass).
-safe_drop_database() {      # <db> <requesting-domain>
-    local db=$1 dom=$2
-    if ! can_drop_database "$db" "$dom"; then
-        warning "Refusing to drop '$db': ${GUARD_REASON}"
-        return 1
-    fi
-    local dumpdir="${BACKUP_ROOT}/${dom}/pre-removal"
-    mkdir -p "$dumpdir" || { warning "cannot create pre-drop dump dir"; return 1; }
-    local base="${dumpdir}/${db}_$(date '+%y.%m.%d_%H.%M').sql"
-    # Pre-drop dump — only if the DB actually exists (an orphan clone DB may not).
-    # mysqldump exit is checked directly (a pipe to gzip would mask its failure).
-    if mysql_root -e "USE \`${db}\`;" >/dev/null 2>&1; then
-        if ! mysqldump_root "$db" > "$base" 2>/dev/null; then
-            warning "pre-drop dump failed — NOT dropping '$db'"; rm -f "$base"; return 1
-        fi
-        gzip -f "$base"
-    fi
-    mysql_root -e "DROP DATABASE IF EXISTS \`${db}\`;" || return 1
-    log_operation "drop-database" "$db (for $dom)"
-    return 0
-}
-
-# Restore a database from a dump: safety-dump the current DB, then DROP+CREATE and
-# import. Registry-verified (the target must belong to the domain). Contains the
-# only restore-side DROP — keeps T.4's "DROP DATABASE only in guards" invariant.
-safe_recreate_and_import() {    # <db> <domain> <sqlgz>
-    local db=$1 dom=$2 sqlgz=$3
-    registry_read "$dom" || { warning "restore target '$dom' not registered"; return 1; }
-    if [ "${REG_DB_NAME-}" != "$db" ]; then
-        warning "registry binds '$dom' to '${REG_DB_NAME-}', not '$db' — refusing restore"; return 1
-    fi
-    local sdir="${BACKUP_ROOT}/${dom}/pre-restore"; mkdir -p "$sdir"
-    if mysql_root -e "USE \`${db}\`;" >/dev/null 2>&1; then     # safety dump of current
-        mysqldump_root "$db" 2>/dev/null | gzip > "${sdir}/${db}_$(date '+%y.%m.%d_%H.%M').sql.gz" || true
-    fi
-    mysql_root -e "DROP DATABASE IF EXISTS \`${db}\`; CREATE DATABASE \`${db}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_520_ci;" || return 1
-    gunzip -c "$sqlgz" | mysql_root "$db" || return 1
-    log_operation "restore-database" "$db (for $dom)"
-}
-
-# Guarded docroot removal. Decides via can_remove_docroot, then rm -rf.
-safe_remove_docroot() {     # <path> <requesting-domain>
-    local path=$1 dom=$2
-    if ! can_remove_docroot "$path" "$dom"; then
-        warning "Refusing to remove '$path': ${GUARD_REASON}"
-        return 1
-    fi
-    case "$path" in ''|/|/home|/home/*/|"$WEB_ROOT") warning "unsafe path: $path"; return 1 ;; esac
-    rm -rf "$path"
-    log_operation "remove-docroot" "$path (for $dom)"
-    return 0
-}
-
-# Remove a site's own certificate, preserving shared wildcards. No-ops cleanly
-# when the cert or certbot is absent (so it passes through in tests).
-safe_remove_certificate() { # <domain>
-    local domain=$1 live="/etc/letsencrypt/live/${domain}"
-    [ -d "$live" ] || return 0
-    command -v certbot >/dev/null 2>&1 || return 0
-    # never delete a wildcard cert shared by sibling sites
-    if readlink -f "${live}/fullchain.pem" 2>/dev/null | grep -q '\*\.'; then
-        info "preserving wildcard certificate for ${domain}"; return 0
-    fi
-    sudo certbot delete --cert-name "$domain" --non-interactive >/dev/null 2>&1 || true
-    log_operation "remove-certificate" "$domain"
-}
-
-# Validate the live nginx config. A seam: tests redefine this (and set NGINX_SUDO=""
-# to drop the privilege prefix) to exercise the rollback path without a real nginx.
-# Production behaviour is unchanged — defaults to `sudo nginx -t`.
-nginx_validate() { ${NGINX_SUDO-sudo} nginx -t >/dev/null 2>&1; }
-
-# Write an nginx config and roll it back if it breaks `nginx -t`.
-safe_write_nginx_config() { # <path> <<<content (stdin)
-    local path=$1 tmp
-    tmp="$(mktemp)" || return 1
-    cat > "$tmp"
-    ${NGINX_SUDO-sudo} cp "$tmp" "$path"; rm -f "$tmp"
-    if nginx_validate; then
-        return 0
-    fi
-    ${NGINX_SUDO-sudo} rm -f "$path"
-    warning "nginx -t failed — removed $path and aborted"
+# Replace a site's database with the dump of a backup. When the import fails, the database
+# is put back as it was.
+safe_import_database() {    # <db> <domain> <dump.sql.gz>
+    local saved=''
+    can_restore_into "$2" || { warning "not restored: $GUARD_REASON"; return 1; }
+    # The last line of a complete dump. Without this check, one that was cut off would
+    # import without an error, and tables would be missing.
+    gunzip -c "$3" 2>/dev/null | tail -n 3 | grep -q '^-- Dump completed' || { warning "the dump in this backup is incomplete: nothing was changed"; return 1; }
+    database_exists "$1"; case $? in
+        0) saved="$(save_database "$1" "$2" pre-restore)" || return 1; info "Current database saved: $saved" ;;
+        2) warning "the database does not answer: nothing was changed"; return 1 ;;
+    esac
+    if import_database "$1" "$3"; then log_operation restore-database "$1 ($2)"; return 0; fi
+    warning "the import failed"
+    if [ -z "$saved" ]; then mysql_root -e "DROP DATABASE IF EXISTS \`$1\`"
+    elif import_database "$1" "$saved"; then info "The database is as it was."
+    else warning "the database could not be put back either. Import it yourself: $saved"; fi
     return 1
+}
+import_database() {     # <db> <dump.sql.gz> — replaces it without asking: only for a copy that was just saved
+    mysql_root -e "DROP DATABASE IF EXISTS \`$1\`; CREATE DATABASE \`$1\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_520_ci" \
+        && gunzip -c "$2" | mysql_root "$1"
+}
+
+safe_remove_docroot() {     # <folder> <domain>
+    can_remove_docroot "$1" "$2" || { warning "not removed: $GUARD_REASON"; return 1; }
+    case "$(real_dir "$1")" in "$(real_dir "$WEB_ROOT")"/?*) ;; *) warning "not removed: $1 is not inside $WEB_ROOT"; return 1 ;; esac
+    as_root rm -rf "$1" && ! as_root test -e "$1" || { warning "could not remove all of $1"; return 1; }
+    log_operation remove-files "$1 ($2)"
+}
+
+# Remove a site's certificate, unless it covers other names or another configuration uses it.
+safe_remove_certificate() { # <domain>
+    local live="${LETSENCRYPT_LIVE}/$1" others
+    as_root test -d "$live" || return 0
+    others="$({ as_root openssl x509 -in "$live/fullchain.pem" -noout -ext subjectAltName 2>/dev/null | grep -oE 'DNS:[^, ]+' | cut -d: -f2 | grep -vxF -e "$1" -e "www.$1"
+                as_root grep -rlF "$live/" "$NGINX_AVAILABLE" 2>/dev/null | grep -vxF "${NGINX_AVAILABLE}/$1.conf"; } | tr '\n' ' ')"
+    if [ -n "$others" ]; then info "Certificate kept, it is also used by: $others"; return 0; fi
+    as_root certbot delete --cert-name "$1" --non-interactive >/dev/null 2>&1 || warning "the certificate was not removed"
 }

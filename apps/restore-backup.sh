@@ -1,116 +1,166 @@
 #!/usr/bin/env bash
 #
-# restore-backup.sh — registry-aware restore (Task P2.3, DESIGN §8.6)
+# restore-backup.sh — bring a site back from a backup
 #
-# Restores a site from a self-describing archive (site files + SQL dump + the
-# site's registry record). The restore TARGET comes from the registry, cross-
-# checked against wp-config. A backup of a REMOVED site re-establishes its registry
-# record from the archive first, then restores data — so a removed site can be
-# fully resurrected from its backup alone.
+# What is there now is saved first, in backups/<domain>/pre-restore/. When a step fails, the
+# site is put back as it was. A site that was removed is built again completely: record,
+# database, files, system user, certificate and nginx configuration.
 #
-# USAGE:  ./apps/restore-backup.sh [<domain> [<archive>]]
+# USAGE:
+#   ./apps/restore-backup.sh [options] [<domain> [<archive>]]     # asks for what is missing
+#
+# OPTIONS:
+#   --database-only   Leave the files as they are
+#   --files-only      Leave the database as it is
+#   --yes             Do not ask
+#   -h, --help        Show this help
 #
 set -uo pipefail
-SCRIPT_NAME="restore-backup.sh"
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib/common.sh"
 
-_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
-source "${_DIR}/lib/common.sh"
-source "${_DIR}/lib/registry.sh"
-source "${_DIR}/lib/guards.sh"
-source "${_DIR}/lib/rebind.sh"
-require_lib 1
+# An archive holds the site's folder, a dump of its database and its record (backup.sh).
+archive_member() { tar -tzf "$1" 2>/dev/null | grep -E "$2" | head -1; }     # <archive> <pattern>
+archive_domain() { local r; r="$(archive_member "$1" '^[^/]+\.conf$')"; [ -n "$r" ] && printf '%s\n' "${r%.conf}"; }
 
-# Validate an archive is readable and self-describing.
-validate_archive() {    # <archive>
-    [ -f "$1" ] || { warning "archive not found: $1"; return 1; }
-    tar -tzf "$1" >/dev/null 2>&1 || { warning "archive is corrupt: $1"; return 1; }
-}
-
-# If the archive carries a registry record and the site isn't registered, restore
-# the record (re-establish provenance). Echoes the domain the archive describes.
-restore_registry_record() {     # <archive>
-    local archive=$1 rec dom tmp
-    rec="$(tar -tzf "$archive" 2>/dev/null | grep -E '^[^/]+\.conf$' | head -1)"
-    [ -n "$rec" ] || return 1
-    dom="${rec%.conf}"
-    if ! registry_exists "$dom"; then
-        tmp="$(mktemp -d)"
-        tar -xzf "$archive" -C "$tmp" "$rec" 2>/dev/null
-        mkdir -p "$SITES_DIR"; cp "$tmp/$rec" "$SITES_DIR/$rec"
-        rm -rf "$tmp"
-        log_operation "restore-registry" "$dom (from archive)"
+# Swap the files. FILES_BEFORE is where the current ones went, and FILES_PLACED says that the
+# new ones are in place. Both are set only after the move worked: undo_restore relies on it.
+restore_files() {       # <domain> <archive>
+    local domain=$1 folder tmp leaf before n
+    registry_read "$domain"; folder=$REG_DOC_ROOT
+    can_remove_docroot "$folder" "$domain" || { warning "$GUARD_REASON"; return 1; }
+    leaf="$(archive_member "$2" '/wp-config\.php$' | cut -d/ -f1)"          # the site's name when the backup was made
+    [ -n "$leaf" ] && tmp="$(as_root mktemp -d "$(dirname "$folder")/.restore.XXXXXX")" && as_root chown "$(id -un)" "$tmp" || { warning "no site files in this backup"; return 1; }
+    tar -xzf "$2" -C "$tmp" "$leaf" 2>/dev/null || { as_root rm -rf "$tmp"; warning "cannot unpack the files"; return 1; }
+    # The current wp-config.php stays: it holds the logins that work today.
+    if as_root test -f "$folder/wp-config.php"; then
+        rm -f "$tmp/$leaf/wp-config.php" && as_root cp -pP "$folder/wp-config.php" "$tmp/$leaf/" || { as_root rm -rf "$tmp"; warning "cannot keep the current wp-config.php"; return 1; }
     fi
-    printf '%s\n' "$dom"
-}
-
-# Restore the database (guarded recreate + import).
-do_restore_db() {       # <domain> <archive>
-    local domain=$1 archive=$2 tmp sqlgz rc
-    registry_read "$domain" || { warning "not registered: $domain"; return 1; }
-    tmp="$(mktemp -d)"
-    tar -xzf "$archive" -C "$tmp" 2>/dev/null
-    sqlgz="$(find "$tmp" -name '*.sql.gz' -type f | head -1)"
-    [ -n "$sqlgz" ] || { warning "no SQL dump in archive"; rm -rf "$tmp"; return 1; }
-    safe_recreate_and_import "${REG_DB_NAME}" "$domain" "$sqlgz"; rc=$?
-    rm -rf "$tmp"
-    return $rc
-}
-
-# Restore the site files (preserving a current wp-config if one exists).
-do_restore_files() {    # <domain> <archive>
-    local domain=$1 archive=$2 docroot leaf tmp extracted preserve=''
-    registry_read "$domain" || { warning "not registered: $domain"; return 1; }
-    docroot="${REG_DOC_ROOT}"; leaf="$(basename "$docroot")"
-    # Containment: this rewrites the whole docroot, so refuse if a registered nested
-    # site (e.g. a staging clone) lives inside it — restoring the parent must not
-    # silently wipe a child. Reuses the removal guard's decision.
-    if ! can_remove_docroot "$docroot" "$domain"; then
-        warning "restore would delete a nested registered site inside ${docroot}: ${GUARD_REASON} — aborting file restore"
-        return 1
+    if as_root test -e "$folder"; then
+        before="$(backup_folder "$domain" pre-restore)" && before="$before/files_$(date '+%y.%m.%d_%H.%M.%S')" \
+            && as_root mv "$folder" "$before" && FILES_BEFORE=$before || { as_root rm -rf "$tmp"; warning "cannot move the current files aside"; return 1; }
     fi
-    tmp="$(mktemp -d)"
-    tar -xzf "$archive" -C "$tmp" "$leaf" 2>/dev/null || { warning "site files not in archive"; rm -rf "$tmp"; return 1; }
-    extracted="$tmp/$leaf"
-    [ -d "$extracted" ] || { rm -rf "$tmp"; return 1; }
-    [ -f "$docroot/wp-config.php" ] && { preserve="$tmp/wp-config.keep"; cp "$docroot/wp-config.php" "$preserve"; }
-    mkdir -p "$docroot"
-    find "$docroot" -mindepth 1 -delete 2>/dev/null || true
-    cp -r "$extracted"/. "$docroot"/
-    [ -n "$preserve" ] && cp "$preserve" "$docroot/wp-config.php"
-    fix_permissions "$docroot" 2>/dev/null || true
-    rm -rf "$tmp"
-    log_operation "restore-files" "$domain"
+    as_root mv "$tmp/$leaf" "$folder" && FILES_PLACED=1; n=$?
+    as_root rm -rf "$tmp"; return $n
 }
 
-# Pre-promotion archive: restoring a backup older than the promotion restores the
-# old dev URLs. Offer to rebase them. (Returns the dev URL if a rebind is warranted.)
-restore_needs_rebind() {    # <domain> <archive>  → echoes old→new if archive predates promotion
-    registry_read "$1" || return 1
-    [ -n "${REG_PROMOTED_FROM-}" ] && [ -n "${REG_PROMOTED_DATE-}" ] || return 1
-    local adate; adate="$(basename "$2" | sed -E 's/.*_([0-9.]+_[0-9.]+)\.tar\.gz/\1/')"
-    # archive datetime (yy.mm.dd...) lexically before promotion date → predates it
-    [ "$adate" \< "${REG_PROMOTED_DATE//-/.}" ] && printf 'https://%s https://%s\n' "$REG_PROMOTED_FROM" "$1"
+# A step failed: take away what this run put there, and bring back what was there before.
+undo_restore() {        # <domain> <record restored too?>
+    registry_read "$1"; local folder=$REG_DOC_ROOT
+    [ -z "$FILES_PLACED" ] || safe_remove_docroot "$folder" "$1"
+    [ -z "$FILES_BEFORE" ] || as_root mv "$FILES_BEFORE" "$folder"
+    [ -z "$2" ] || registry_delete "$1"
+    error_exit "nothing was restored: $1 is as it was"
 }
+
+restore_database() {    # <domain> <archive>
+    local tmp member rc; tmp="$(mktemp -d)"; registry_read "$1"
+    member="$(archive_member "$2" '^[^/]+\.sql\.gz$')"
+    [ -n "$member" ] && tar -xzf "$2" -C "$tmp" "$member" && safe_import_database "$REG_DB_NAME" "$1" "$tmp/$member"; rc=$?
+    rm -rf "$tmp"; return $rc
+}
+
+# After a removal the database user is gone too: make it again from wp-config.php. When the
+# name exists with another password, another site may use it, so leave it alone.
+ensure_database_user() {    # <domain>
+    registry_read "$1"; read_wpconfig "$REG_DOC_ROOT/wp-config.php" || return 1
+    mysql_as "$WPC_DB_USER" "$WPC_DB_PASSWORD" "$WPC_DB_NAME" -e 'SELECT 1' >/dev/null 2>&1 && return 0
+    is_valid_dbuser "$WPC_DB_USER" && is_valid_dbname "$WPC_DB_NAME" || { warning "unusual database names in wp-config.php: create the user yourself"; return 1; }
+    local p=${WPC_DB_PASSWORD//\\/\\\\}; p=${p//\'/\\\'}
+    mysql_root 2>/dev/null <<SQL || { warning "the database user $WPC_DB_USER exists with another password, so another site may use it. Set a user of its own in wp-config.php"; return 1; }
+CREATE USER '$WPC_DB_USER'@'localhost' IDENTIFIED BY '$p';
+GRANT ALL PRIVILEGES ON \`$WPC_DB_NAME\`.* TO '$WPC_DB_USER'@'localhost';
+SQL
+}
+
+# What a removed site needs besides its data.
+rebuild_site() {        # <domain>
+    registry_read "$1"; local folder=$REG_DOC_ROOT user=$REG_SITE_USER tpl=template.conf cert
+    as_root test -f "${NGINX_AVAILABLE}/$1.conf" && { set_site_permissions "$folder" "$user"; return; }
+    # Another site may have got the user name in the meantime.
+    [ -z "$(registry_list SITE_USER "$user" | grep -vxF -e "$1" -e "$REG_PARENT")" ] || { user="$(new_site_user "$1")"; registry_set "$1" SITE_USER "$user"; }
+    provision_site_user "$1" "$folder" "$user" || return 1
+    connect_object_cache "$folder" "$user" || warning "the object cache has no login for this site"
+    [ "$REG_TYPE" = production ] || tpl=template_no_caching.conf
+    find_certificate "$1" >/dev/null || obtain_certificate "$1" || { warning "no certificate, so HTTP only for now"; tpl=template_no_ssl.conf; }
+    cert="$(find_certificate "$1")"
+    render_site_config "${NGINX_AVAILABLE}/$tpl" "$1" "$folder" "$user" "$cert" | install_site_config "$1"
+}
+
+# After a restore, cached objects would still show what came after the backup.
+flush_object_cache() {  # <domain>
+    registry_read "$1"
+    as_user "$REG_SITE_USER" php -r 'require $argv[1]."/wp-load.php"; wp_cache_flush();' "$REG_DOC_ROOT" >/dev/null 2>&1
+}
+
+list_archives() { as_root find "${BACKUP_ROOT}/$1" -maxdepth 1 -name "$1_*.tar.gz" -type f 2>/dev/null | sort -r; }     # <domain>
 
 main() {
-    case "${1:-}" in -h|--help) show_help "${BASH_SOURCE[0]}"; exit 0 ;; esac
-    local domain="${1:-}" archive="${2:-}"
-    [ -n "$domain" ] || error_exit "Usage: $0 <domain> [<archive>]  (lists archives if <archive> omitted)"
+    local domain='' archive='' what=both yes='' new_record='' of made n
+    FILES_BEFORE='' FILES_PLACED='' COPY=''
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -h|--help) show_help "${BASH_SOURCE[0]}"; exit 0 ;;
+            --database-only) what=database ;;
+            --files-only) what=files ;;
+            --yes) yes=1 ;;
+            -*) error_exit "unknown option: $1 (see --help)" ;;
+            *) if [ -z "$domain" ]; then domain=$1; elif [ -z "$archive" ]; then archive=$1; else error_exit "too many arguments"; fi ;;
+        esac
+        shift
+    done
+    refuse_root
+    if [ -z "$domain" ]; then registry_list | sed 's/^/  /'; read -rp "Site to restore: " domain; fi
+    is_valid_domain "$domain" || error_exit "not a valid domain: $domain"
     if [ -z "$archive" ]; then
-        echo "Backups for ${domain}:"
-        ls -1t "${BACKUP_ROOT}/${domain}"/${domain}_*.tar.gz 2>/dev/null || error_exit "no archives for ${domain}"
-        exit 0
+        [ -n "$(list_archives "$domain")" ] || error_exit "no backups of $domain in ${BACKUP_ROOT}/$domain"
+        list_archives "$domain" | xargs -n1 basename | cat -n
+        read -rp "Number to restore: " n; [[ "$n" =~ ^[1-9][0-9]*$ ]] || exit 0
+        archive="$(list_archives "$domain" | sed -n "${n}p")"
     fi
-    validate_archive "$archive" || exit 1
+
+    # Only root can read the archives, so work on a copy.
+    as_root test -f "$archive" || error_exit "no such file: $archive"
+    COPY="$(mktemp -d)" || error_exit "cannot make a temporary folder"
+    trap 'rm -rf "$COPY"' EXIT
+    as_root cat "$archive" > "$COPY/a.tar.gz" && tar -tzf "$COPY/a.tar.gz" >/dev/null 2>&1 || error_exit "the archive is damaged, or the disk is full: $archive"
+
+    # The domain, the archive and the record have to mean the same site.
+    of="$(archive_domain "$COPY/a.tar.gz")" || error_exit "this is not a backup made by backup.sh"
+    [ "$of" = "$domain" ] || error_exit "this is a backup of $of, not of $domain"
     acquire_lifecycle_lock
-    local dom; dom="$(restore_registry_record "$archive")"   # re-register if removed
-    echo ""; warning "This overwrites current data for ${dom}. A safety dump is taken first."
-    read -rp "Type 'yes' to continue: " c; [ "$c" = yes ] || { echo "cancelled"; exit 0; }
-    do_restore_db "$dom" "$archive"
-    do_restore_files "$dom" "$archive"
-    local reb; reb="$(restore_needs_rebind "$dom" "$archive" || true)"
-    [ -n "$reb" ] && warning "Archive predates promotion — consider: rebind_urls ${REG_DOC_ROOT} ${reb}"
-    success "Restore complete for ${dom}"
+    require_mysql_root
+    tar -xzf "$COPY/a.tar.gz" -C "$COPY" "$domain.conf" || error_exit "cannot unpack the record"
+    if ! registry_exists "$domain"; then
+        cp "$COPY/$domain.conf" "$SITES_DIR/" || error_exit "cannot restore the record"
+        new_record=1 what=both
+    elif [ "$what" != files ] && [ "$(SITES_DIR=$COPY registry_field "$domain" TABLE_PREFIX)" != "$(registry_field "$domain" TABLE_PREFIX)" ]; then
+        error_exit "this backup is from an earlier installation of $domain. Remove the present one first (remove-site.sh), then restore it"
+    fi
+    if ! can_restore_into "$domain"; then
+        n=$GUARD_REASON; [ -z "$new_record" ] || registry_delete "$domain"
+        error_exit "not restored: $n"
+    fi
+
+    made="$(basename "$archive" .tar.gz)"; made="${made#"${domain}"_}"
+    echo "Restore $domain from its backup $made: $([ "$what" = both ] && echo "database and files" || echo "$what only")."
+    if [ -z "$yes" ]; then
+        read -rp "Type 'yes' to go on: " n
+        [ "$n" = yes ] || { [ -z "$new_record" ] || registry_delete "$domain"; error_exit "nothing was changed"; }
+    fi
+
+    if [ "$what" != database ]; then
+        restore_files "$domain" "$COPY/a.tar.gz" || undo_restore "$domain" "$new_record"
+    fi
+    if [ "$what" != files ]; then
+        restore_database "$domain" "$COPY/a.tar.gz" || undo_restore "$domain" "$new_record"
+        ensure_database_user "$domain" || error_exit "the data is back, but the site cannot log in to its database"
+    fi
+    rebuild_site "$domain" || error_exit "the data is back, but a later step failed: see above"
+    as_root find "${CACHE_ROOT}/$domain" -mindepth 1 -delete 2>/dev/null
+    flush_object_cache "$domain"
+    [ -z "$FILES_BEFORE" ] || info "The files from before: $FILES_BEFORE"
+    log_operation restore "$domain from $made ($what)"
+    success "Restored $domain. Check the site, the dashboard and a few uploads"
 }
 
 [ "${BASH_SOURCE[0]}" = "${0}" ] && main "$@"
